@@ -75,7 +75,7 @@ export default function CartContent() {
                         alt={item.name}
                         fill
                         sizes="250px"
-                        className="scale-110 object-contain"
+                        className="object-contain"
                       />
                     </Link>
 
