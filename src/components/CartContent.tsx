@@ -141,7 +141,7 @@ export default function CartContent() {
                 </Link>
               </div>
 
-              <Reveal className="h-fit bg-cream p-8">
+              <Reveal className="h-fit bg-cream p-8 sm:border sm:border-ink/10 sm:shadow-md">
                 <p className="text-xs font-semibold tracking-[0.3em] text-gold">ORDER SUMMARY</p>
 
                 {items.length > 1 && (
