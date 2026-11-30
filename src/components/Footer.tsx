@@ -100,7 +100,10 @@ export default function Footer() {
         </div>
 
         <div className="mt-14 flex flex-col gap-4 border-t border-cream/15 pt-8 sm:flex-row sm:items-center sm:justify-between">
-          <p className="text-sm text-cream/60">© 2026 Dr Desta Store. All rights reserved.</p>
+          <p className="text-sm text-cream/60">
+            © 2026 Dr Desta Store. All rights reserved.
+            <span className="text-cream/35"> &middot; Powered by Markition Pvt Ltd.</span>
+          </p>
           <div className="flex items-center gap-5">
             {SOCIAL_LINKS.map((link) => (
               <a
