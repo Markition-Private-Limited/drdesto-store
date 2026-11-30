@@ -65,10 +65,10 @@ export default function CartContent() {
             <div className="mt-14 grid grid-cols-1 gap-12 lg:grid-cols-[1fr_440px]">
               <div className="mx-auto flex w-full max-w-[820px] flex-col gap-10">
                 {items.map((item) => (
-                  <Reveal key={item.href} className="grid grid-cols-1 gap-6 sm:grid-cols-[320px_1fr] sm:gap-10">
+                  <Reveal key={item.href} className="grid grid-cols-[96px_1fr] gap-4 sm:grid-cols-[320px_1fr] sm:gap-10">
                     <Link
                       href={item.href}
-                      className="relative aspect-[320/400] w-full max-w-[260px] overflow-hidden sm:max-w-[320px]"
+                      className="relative aspect-[320/400] w-full max-w-[96px] overflow-hidden sm:max-w-[320px]"
                     >
                       <Image
                         src={item.image}
@@ -79,50 +79,53 @@ export default function CartContent() {
                       />
                     </Link>
 
-                    <div className="flex flex-col pt-8 sm:pt-12">
-                      <p className="text-xs font-semibold tracking-[0.3em] text-gold">
+                    <div className="flex flex-col sm:pt-12">
+                      <p className="text-[10px] font-semibold tracking-[0.2em] text-gold sm:text-xs sm:tracking-[0.3em]">
                         {item.brand}
                       </p>
                       <Link href={item.href}>
-                        <h2 className="mt-2 font-display text-2xl leading-snug text-ink transition-colors hover:text-gold">
+                        <h2 className="mt-1 font-display text-base leading-snug text-ink transition-colors hover:text-gold sm:mt-2 sm:text-2xl">
                           {item.name}
                         </h2>
                       </Link>
-                      <p className="mt-4 text-lg text-ink">{item.price}</p>
+                      <p className="mt-2 text-sm text-ink sm:mt-4 sm:text-lg">{item.price}</p>
 
-                      <div className="mt-6 flex w-fit items-center border border-ink/20">
+                      <div className="mt-3 flex w-fit items-center border border-ink/20 sm:mt-6">
                         <button
                           type="button"
                           onClick={() => updateQty(item.href, item.qty - 1)}
-                          className="px-3 py-3 text-ink/50 transition-colors hover:text-ink"
+                          className="px-2 py-1.5 text-ink/50 transition-colors hover:text-ink sm:px-3 sm:py-3"
                           aria-label="Decrease quantity"
                         >
-                          <Minus size={14} />
+                          <Minus size={12} className="sm:hidden" />
+                          <Minus size={14} className="hidden sm:block" />
                         </button>
-                        <span className="w-10 text-center text-sm text-ink">{item.qty}</span>
+                        <span className="w-7 text-center text-xs text-ink sm:w-10 sm:text-sm">{item.qty}</span>
                         <button
                           type="button"
                           onClick={() => updateQty(item.href, item.qty + 1)}
-                          className="px-3 py-3 text-ink/50 transition-colors hover:text-ink"
+                          className="px-2 py-1.5 text-ink/50 transition-colors hover:text-ink sm:px-3 sm:py-3"
                           aria-label="Increase quantity"
                         >
-                          <Plus size={14} />
+                          <Plus size={12} className="sm:hidden" />
+                          <Plus size={14} className="hidden sm:block" />
                         </button>
                       </div>
 
-                      <div className="mt-6 flex items-center gap-6">
+                      <div className="mt-3 flex items-center gap-4 sm:mt-6 sm:gap-6">
                         <button
                           type="button"
                           onClick={() => removeItem(item.href)}
-                          className="text-sm text-ink/50 underline-offset-2 transition-colors hover:text-ink hover:underline"
+                          className="text-xs text-ink/50 underline-offset-2 transition-colors hover:text-ink hover:underline sm:text-sm"
                         >
                           Remove
                         </button>
                         <button
                           type="button"
-                          className="flex items-center gap-1.5 text-sm text-ink/50 transition-colors hover:text-ink"
+                          className="flex items-center gap-1 text-xs text-ink/50 transition-colors hover:text-ink sm:gap-1.5 sm:text-sm"
                         >
-                          <Heart size={14} strokeWidth={1.5} />
+                          <Heart size={12} strokeWidth={1.5} className="sm:hidden" />
+                          <Heart size={14} strokeWidth={1.5} className="hidden sm:block" />
                           Save for later
                         </button>
                       </div>
