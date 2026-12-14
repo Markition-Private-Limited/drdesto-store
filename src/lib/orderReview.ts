@@ -12,6 +12,16 @@ export const ORDER_CONFIRMATION_STORAGE_KEY = "dr-desta-order-confirmation";
 // reuses a completed attempt's key.
 export const CHECKOUT_ATTEMPT_STORAGE_KEY = "dr-desta-checkout-attempt";
 
+// Flat shipping charge: once per order, regardless of how many products or
+// how much quantity is in the cart — never multiplied by item count.
+// Charged on every order (card, COD, check, bank transfer) on top of any
+// payment-method-specific fee (currently only COD's own AED 20 fee).
+// Lives here (not in checkoutPricing.ts) because this module is imported by
+// client components (CartContent.tsx, CheckoutContent.tsx) for display —
+// checkoutPricing.ts pulls in server-only MongoDB code via @/lib/products,
+// which must never reach the browser bundle.
+export const SHIPPING_FEE = 20;
+
 export type CheckoutAttemptFingerprint = {
   idempotencyKey: string;
   fingerprint: string;

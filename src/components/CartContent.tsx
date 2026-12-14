@@ -8,7 +8,7 @@ import Navbar from "@/components/Navbar";
 import Footer from "@/components/Footer";
 import Reveal from "@/components/Reveal";
 import { useCart } from "@/context/CartContext";
-import { SHIPPING_FEE } from "@/lib/checkoutPricing";
+import { SHIPPING_FEE } from "@/lib/orderReview";
 
 function parsePrice(price: string): number {
   const n = parseFloat(price.replace(/[^0-9.]/g, ""));

@@ -9,11 +9,11 @@ import { useCart, type CartItem } from "@/context/CartContext";
 import {
   ORDER_REVIEW_STORAGE_KEY,
   CHECKOUT_ATTEMPT_STORAGE_KEY,
+  SHIPPING_FEE,
   type OrderReviewData,
   type CheckoutAttemptFingerprint,
 } from "@/lib/orderReview";
 import { PAYMENT_METHODS, type PaymentMethodId } from "@/lib/paymentMethods";
-import { SHIPPING_FEE } from "@/lib/checkoutPricing";
 
 type FieldErrors = Partial<
   Record<

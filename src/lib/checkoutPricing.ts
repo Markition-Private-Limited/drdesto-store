@@ -1,18 +1,14 @@
 import { getProductBySlug } from "@/lib/products";
 import { formatPrice, parsePrice } from "@/lib/productFormat";
 import type { CheckoutInput } from "@/lib/orderFormat";
-import type { OrderReviewData } from "@/lib/orderReview";
+import { SHIPPING_FEE, type OrderReviewData } from "@/lib/orderReview";
 import { getFeeForLabel } from "@/lib/paymentMethods";
 
 export type CalculateOrderResult =
   | { ok: true; value: OrderReviewData }
   | { ok: false; error: string };
 
-// Flat shipping charge: once per order, regardless of how many products or
-// how much quantity is in the cart — never multiplied by item count.
-// Charged on every order (card, COD, check, bank transfer) on top of any
-// payment-method-specific fee (currently only COD's own AED 20 fee).
-export const SHIPPING_FEE = 20;
+export { SHIPPING_FEE };
 
 function slugFromHref(href: string): string {
   return href.replace(/^\/product\//, "");
