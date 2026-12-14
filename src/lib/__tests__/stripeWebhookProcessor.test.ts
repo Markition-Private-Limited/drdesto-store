@@ -66,6 +66,7 @@ function makeDeps(overrides: Partial<ProcessorDeps> = {}): ProcessorDeps {
     markNotCompleted: vi
       .fn()
       .mockResolvedValue({ outcome: "updated", order: makeOrder({ paymentStatus: "expired" }) }),
+    sendPaidConfirmation: vi.fn().mockResolvedValue(undefined),
     leaseMs: 45_000,
     generateOwnerToken: () => "owner-token",
     ...overrides,
@@ -79,6 +80,10 @@ describe("processStripeEvent — claim outcomes", () => {
     expect(result).toEqual({ httpStatus: 200, body: { received: true, duplicate: true } });
     expect(deps.getOrder).not.toHaveBeenCalled();
     expect(deps.markPaid).not.toHaveBeenCalled();
+    // A duplicate Stripe delivery must never trigger a second paid-email
+    // attempt on its own — the only path to sendPaidConfirmation is
+    // through a fresh markPaid outcome, which this duplicate never reaches.
+    expect(deps.sendPaidConfirmation).not.toHaveBeenCalled();
   });
 
   it("acks a concurrent delivery of the same event (another live lease) without processing", async () => {
@@ -86,6 +91,7 @@ describe("processStripeEvent — claim outcomes", () => {
     const result = await processStripeEvent(makeSessionEvent(), deps);
     expect(result).toEqual({ httpStatus: 200, body: { received: true, duplicate: true } });
     expect(deps.markPaid).not.toHaveBeenCalled();
+    expect(deps.sendPaidConfirmation).not.toHaveBeenCalled();
   });
 
   it("processes normally after reclaiming an expired lease (claim reports claimed: true)", async () => {
@@ -267,5 +273,72 @@ describe("processStripeEvent — Checkout Session identity binding", () => {
     expect(() => {
       throw new SessionIdMismatchError("DDS-TEST01", "cs_test_old", "cs_test_new");
     }).toThrowError(/DDS-TEST01.*cs_test_old.*cs_test_new/);
+  });
+});
+
+describe("processStripeEvent — paid-confirmation email", () => {
+  it("sends the paid-confirmation email after a fresh 'updated' payment transition", async () => {
+    const paidOrder = makeOrder({ paymentStatus: "paid" });
+    const deps = makeDeps({ markPaid: vi.fn().mockResolvedValue({ outcome: "updated", order: paidOrder }) });
+    const result = await processStripeEvent(makeSessionEvent(), deps);
+    expect(result).toEqual({ httpStatus: 200, body: { received: true } });
+    expect(deps.sendPaidConfirmation).toHaveBeenCalledTimes(1);
+    expect(deps.sendPaidConfirmation).toHaveBeenCalledWith(paidOrder);
+  });
+
+  it("also sends the paid-confirmation email on an 'already_paid' outcome — recovering a crash between markPaid and the email", async () => {
+    const paidOrder = makeOrder({ paymentStatus: "paid" });
+    const deps = makeDeps({
+      markPaid: vi.fn().mockResolvedValue({ outcome: "already_paid", order: paidOrder }),
+    });
+    const result = await processStripeEvent(makeSessionEvent(), deps);
+    expect(result).toEqual({ httpStatus: 200, body: { received: true } });
+    expect(deps.sendPaidConfirmation).toHaveBeenCalledTimes(1);
+    expect(deps.sendPaidConfirmation).toHaveBeenCalledWith(paidOrder);
+  });
+
+  it("never sends a paid-confirmation email for an unpaid/expired event", async () => {
+    const expiredEvent = makeSessionEvent({}, "evt_expired");
+    expiredEvent.type = "checkout.session.expired";
+    const deps = makeDeps();
+    await processStripeEvent(expiredEvent, deps);
+    expect(deps.sendPaidConfirmation).not.toHaveBeenCalled();
+  });
+
+  it("never sends a paid-confirmation email when the session id is mismatched", async () => {
+    const deps = makeDeps({
+      getOrder: vi.fn().mockResolvedValue(makeOrder({ stripeSessionId: "cs_test_some_other_session" })),
+    });
+    await processStripeEvent(makeSessionEvent({ id: "cs_test_1" }), deps);
+    expect(deps.sendPaidConfirmation).not.toHaveBeenCalled();
+  });
+
+  it("never sends a paid-confirmation email for a not_found or unexpected_state markPaid outcome", async () => {
+    const deps = makeDeps({ markPaid: vi.fn().mockResolvedValue({ outcome: "not_found" }) });
+    const result = await processStripeEvent(makeSessionEvent(), deps);
+    expect(result).toEqual({ httpStatus: 200, body: { received: true } });
+    expect(deps.sendPaidConfirmation).not.toHaveBeenCalled();
+  });
+
+  it("an email failure does not change the webhook response, undo the payment transition, or skip completing the event", async () => {
+    const deps = makeDeps({ sendPaidConfirmation: vi.fn().mockRejectedValue(new Error("resend down")) });
+    const result = await processStripeEvent(makeSessionEvent(), deps);
+    expect(result).toEqual({ httpStatus: 200, body: { received: true } });
+    expect(deps.markPaid).toHaveBeenCalledTimes(1);
+    expect(deps.complete).toHaveBeenCalledTimes(1);
+    expect(deps.release).not.toHaveBeenCalled();
+  });
+
+  it("a webhook retry after 'already_paid' still attempts the email even though the payment transition itself is a no-op", async () => {
+    // Simulates: markPaid succeeded on a prior delivery, but the process
+    // crashed before the email was ever attempted. The retry's markPaid
+    // call correctly reports "already_paid" (no re-mutation), and the
+    // email attempt still runs from that outcome.
+    const paidOrder = makeOrder({ paymentStatus: "paid" });
+    const deps = makeDeps({
+      markPaid: vi.fn().mockResolvedValue({ outcome: "already_paid", order: paidOrder }),
+    });
+    await processStripeEvent(makeSessionEvent({}, "evt_retry"), deps);
+    expect(deps.sendPaidConfirmation).toHaveBeenCalledWith(paidOrder);
   });
 });

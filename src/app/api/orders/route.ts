@@ -12,9 +12,23 @@ import { getInitialPaymentStatusForLabel } from "@/lib/paymentMethods";
 import { getStripe } from "@/lib/stripe";
 import { parsePrice } from "@/lib/productFormat";
 import { isLockedOut, recordFailedAttempt } from "@/lib/loginRateLimit";
+import { attemptOrderConfirmationEmail } from "@/lib/email";
 
 function toFils(aed: number): number {
   return Math.round(aed * 100);
+}
+
+// attemptOrderConfirmationEmail already catches every error it can raise
+// internally and never throws — this wrapper is a second, defensive layer
+// at the actual call site, so a bug or an unexpected throw inside the
+// email module can still never fail order creation or change what this
+// route returns to the customer.
+async function safeAttemptOrderConfirmationEmail(order: Order): Promise<void> {
+  try {
+    await attemptOrderConfirmationEmail(order);
+  } catch (err) {
+    console.error(`Order-confirmation email attempt failed for order ${order.id}:`, err);
+  }
 }
 
 // Separate key prefix ("order:") so this never shares a lockout with admin
@@ -117,6 +131,13 @@ async function handleExistingOrderRetry(
   if (existing.paymentStatus !== "awaiting_payment") {
     // Already resolved (paid, cod, bank transfer, failed, expired, or any
     // other terminal/non-card state) — never reopen a Stripe session for it.
+    // Ensures the order_confirmation delivery row exists and attempts it
+    // here too (not only on fresh creation below) — an idempotent retry of
+    // an existing COD/bank/check order must still get its email even if
+    // the original request crashed before the delivery row was ever
+    // created. attemptOrderConfirmationEmail is a no-op for card/paid
+    // orders and never throws.
+    await safeAttemptOrderConfirmationEmail(existing);
     return NextResponse.json({ order: existing }, { status: 200 });
   }
 
@@ -206,9 +227,13 @@ export async function POST(request: Request) {
 
   const order = created.order;
 
-  // COD / Bank transfer / Check — unchanged from Stage 10C: no Stripe
-  // involved, the order is created as-is and returned immediately.
+  // COD / Bank transfer / Check — no Stripe involved. Attempt the
+  // order_confirmation email inline, awaited, before responding — never
+  // fire-and-forget. Any failure here is already caught inside
+  // attemptOrderConfirmationEmail and never propagates, so it can never
+  // fail order creation or change the order's payment status.
   if (order.paymentStatus !== "awaiting_payment") {
+    await safeAttemptOrderConfirmationEmail(order);
     return NextResponse.json({ order }, { status: 201 });
   }
 

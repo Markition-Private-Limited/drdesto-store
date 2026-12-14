@@ -21,6 +21,12 @@ export type ProcessorDeps = {
     id: string,
     status: "payment_failed" | "expired" | "session_creation_failed"
   ) => Promise<PaymentTransitionOutcome>;
+  // Sends the paid_confirmation email. Called only after a verified
+  // payment has been durably recorded (see handlePaidSession) — never for
+  // an unpaid, expired, failed, or identity-mismatched event. Must not
+  // throw in a way that affects the webhook's own response; any error is
+  // caught locally where this is called, not here.
+  sendPaidConfirmation: (order: Order) => Promise<void>;
   leaseMs: number;
   generateOwnerToken?: () => string;
 };
@@ -143,6 +149,25 @@ async function handlePaidSession(
     currency: session.currency ?? "aed",
   });
   logTransitionOutcome("paid", orderId, result);
+
+  // Both "updated" (this event just transitioned the order) and
+  // "already_paid" (a prior delivery already did — including a crash that
+  // happened after markPaid committed but before this email attempt ever
+  // ran) attempt the paid_confirmation email. The delivery's own claim
+  // fencing (see src/lib/email.ts) makes this safe to call every time
+  // without risking a duplicate send — it's exactly what lets a webhook
+  // retry recover from that crash window. Never reached for "not_found"
+  // or "unexpected_state". Caught locally: an email failure here must
+  // never undo the payment transition above or turn this webhook into a
+  // 500 response — see the outer try/catch in processStripeEvent, which
+  // this is deliberately kept out of.
+  if (result.outcome === "updated" || result.outcome === "already_paid") {
+    try {
+      await deps.sendPaidConfirmation(result.order);
+    } catch (err) {
+      console.error(`Stripe webhook: paid-confirmation email failed for order ${orderId}:`, err);
+    }
+  }
 }
 
 async function handleUnpaidSession(

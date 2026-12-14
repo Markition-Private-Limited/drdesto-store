@@ -10,6 +10,7 @@ import {
   DEFAULT_LEASE_MS,
 } from "@/lib/stripeEvents";
 import { processStripeEvent, type ProcessorDeps } from "@/lib/stripeWebhookProcessor";
+import { attemptPaidConfirmationEmail } from "@/lib/email";
 
 const deps: ProcessorDeps = {
   claim: claimStripeEvent,
@@ -19,6 +20,7 @@ const deps: ProcessorDeps = {
   getOrder: getOrderById,
   markPaid: markOrderPaid,
   markNotCompleted: markOrderPaymentNotCompleted,
+  sendPaidConfirmation: attemptPaidConfirmationEmail,
   leaseMs: DEFAULT_LEASE_MS,
 };
 
