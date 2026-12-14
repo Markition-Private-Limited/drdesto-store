@@ -13,16 +13,17 @@ const LOCAL_DEFAULT_DB_NAME = "drdesta";
 
 // Database selection is environment-driven (MONGODB_DB_NAME), never derived
 // from whatever database name happens to appear in the MONGODB_URI
-// connection string's own path — a URI pointing at the same cluster for
-// both Preview and Production would otherwise give no isolation at all
-// between them, regardless of what each URI's path segment said.
+// connection string's own path.
 //
 // On a deployed Vercel environment (VERCEL_ENV is "production" or
 // "preview"), MONGODB_DB_NAME must be set, and must be exactly the
 // database that environment is allowed to use — missing or wrong values
 // fail loudly here, before any MongoDB connection is attempted, rather
-// than silently resolving to the wrong database. This is the guard that
-// prevents Preview from ever touching the Production database.
+// than silently resolving to the wrong database. Production and Preview
+// are both required to use "drdesta" by design (Preview is not isolated
+// into a separate database from Production) — the guard still exists so
+// that a missing or mistyped MONGODB_DB_NAME in either environment fails
+// closed instead of silently connecting.
 function resolveDbName(): string {
   const vercelEnv = process.env.VERCEL_ENV;
   const configured = process.env.MONGODB_DB_NAME;
@@ -39,11 +40,11 @@ function resolveDbName(): string {
   }
 
   if (vercelEnv === "preview") {
-    if (configured !== "drdesta_test") {
+    if (configured !== "drdesta") {
       throw new Error(
-        `MONGODB_DB_NAME must be set to "drdesta_test" when VERCEL_ENV is "preview" ` +
+        `MONGODB_DB_NAME must be set to "drdesta" when VERCEL_ENV is "preview" ` +
           `(currently ${configured ? `"${configured}"` : "not set"}). Refusing to connect — ` +
-          `this guard exists to stop Preview from ever silently using the Production database.`
+          `this guard exists to stop Preview from silently resolving to the wrong database.`
       );
     }
     return configured;
