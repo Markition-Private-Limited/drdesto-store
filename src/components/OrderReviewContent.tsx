@@ -88,9 +88,24 @@ export default function OrderReviewContent() {
       }
 
       if (json.checkoutUrl) {
-        // Card payment: hand off to Stripe's hosted checkout page. Leave
-        // `submitting` true — the browser is navigating away. Do NOT clear
-        // the companion fingerprint record here — a checkout URL only
+        // Card payment: hand off to Stripe's hosted checkout page. Save the
+        // real order's confirmation data now, keyed by its actual id — the
+        // same sessionStorage write the COD branch below does — so that
+        // when Stripe's success_url brings the browser back to
+        // /checkout/confirmation, that page finds the real order instead of
+        // falling back to its hardcoded placeholder. This is a same-tab
+        // round trip, so sessionStorage (scoped to the tab, not the origin)
+        // survives the navigation to Stripe and back.
+        try {
+          sessionStorage.setItem(
+            ORDER_CONFIRMATION_STORAGE_KEY,
+            JSON.stringify({ ...data, orderNumber: json.order.id })
+          );
+        } catch {
+          // ignore storage errors
+        }
+        // Leave `submitting` true — the browser is navigating away. Do NOT
+        // clear the companion fingerprint record here — a checkout URL only
         // means a Stripe session was created, not that payment succeeded.
         // If the customer cancels or the payment fails, Stripe returns
         // them to /checkout/review (cancel_url) with this order still
