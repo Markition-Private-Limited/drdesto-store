@@ -25,6 +25,7 @@ type VerifiedConfirmation = {
   customerName: string;
   items: CartItem[];
   subtotal: number;
+  shipping?: number;
   fee: number;
   feeLabel: string;
   total: number;
@@ -181,6 +182,7 @@ export default function OrderConfirmationContent() {
           country: view.data.country as string | null,
           items: view.data.items,
           subtotal: view.data.subtotal,
+          shipping: view.data.shipping,
           fee: view.data.fee,
           feeLabel: view.data.feeLabel,
           total: view.data.total,
@@ -193,6 +195,7 @@ export default function OrderConfirmationContent() {
             country: null as string | null,
             items: view.data.items,
             subtotal: view.data.subtotal,
+            shipping: view.data.shipping,
             fee: view.data.fee,
             feeLabel: view.data.feeLabel,
             total: view.data.total,
@@ -238,7 +241,6 @@ export default function OrderConfirmationContent() {
               className="h-12 w-auto object-contain"
             />
           </Link>
-          <p className="text-xs tracking-[0.25em] text-ink/50">CHECKOUT / PROTOTYPE</p>
         </div>
       </header>
 
@@ -284,8 +286,8 @@ export default function OrderConfirmationContent() {
             <div className="grid grid-cols-1 gap-12 lg:grid-cols-[1fr_440px]">
               <div className="max-w-[640px]">
                 <p className="text-xs tracking-[0.2em] text-ink/40">
-                  ILLUSTRATIVE CHECKOUT &middot; {firstItemName.toUpperCase()} &middot;{" "}
-                  {totalQty} ITEM{totalQty > 1 ? "S" : ""}
+                  {firstItemName.toUpperCase()} &middot; {totalQty} ITEM
+                  {totalQty > 1 ? "S" : ""}
                 </p>
                 <p className="mt-6 text-xs font-semibold tracking-[0.3em] text-gold">
                   YOUR ORDER
@@ -383,26 +385,22 @@ export default function OrderConfirmationContent() {
                   <p className="text-xl text-ink">{formatAmount(display.subtotal)}</p>
                 </div>
 
+                <div className="mt-4 flex items-center justify-between text-sm">
+                  <span className="text-ink/60">Shipping</span>
+                  <span className="text-ink">AED {formatAmount(display.shipping ?? 0)}</span>
+                </div>
+
                 {display.fee > 0 && (
-                  <div className="mt-4 flex items-center justify-between text-sm">
+                  <div className="mt-3 flex items-center justify-between text-sm">
                     <span className="text-ink/60">{display.feeLabel}</span>
                     <span className="text-ink">AED {formatAmount(display.fee)}</span>
                   </div>
                 )}
 
-                <div className="mt-4 flex items-center justify-between text-sm">
-                  <span className="text-ink/60">Delivery</span>
-                  <span className="text-ink/60">To be confirmed</span>
+                <div className="mt-6 flex items-center justify-between border-t border-ink/10 pt-6">
+                  <p className="text-sm text-ink">Total</p>
+                  <p className="text-xl text-ink">AED {formatAmount(display.total)}</p>
                 </div>
-                <div className="mt-3 flex items-center justify-between text-sm">
-                  <span className="text-ink/60">Tax</span>
-                  <span className="text-ink/60">Where applicable</span>
-                </div>
-
-                <p className="mt-6 text-xs leading-relaxed text-ink/40">
-                  Final total is confirmed once delivery and any applicable taxes have
-                  been calculated.
-                </p>
               </div>
             </div>
           </div>

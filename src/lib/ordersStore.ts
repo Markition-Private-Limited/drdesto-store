@@ -134,6 +134,7 @@ export type OrderConfirmationInfo = {
   customerName: string;
   items: Order["items"];
   subtotal: number;
+  shipping?: number;
   fee: number;
   feeLabel: string;
   total: number;
@@ -175,6 +176,7 @@ export async function getOrderForConfirmation(
         customerName: 1,
         items: 1,
         subtotal: 1,
+        shipping: 1,
         fee: 1,
         feeLabel: 1,
         total: 1,
@@ -192,6 +194,7 @@ export async function getOrderForConfirmation(
     customerName: order.customerName,
     items: order.items,
     subtotal: order.subtotal,
+    shipping: order.shipping,
     fee: order.fee,
     feeLabel: order.feeLabel,
     total: order.total,

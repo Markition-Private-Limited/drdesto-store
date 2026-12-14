@@ -47,6 +47,22 @@ async function createStripeSessionForOrder(order: Order, origin: string) {
     quantity: item.qty,
   }));
 
+  // Charged as its own line item (not folded into subtotal) so Stripe
+  // actually collects the same amount included in order.total below —
+  // order.shipping is only set on orders created after shipping existed
+  // (see SHIPPING_FEE in checkoutPricing.ts); older pending orders simply
+  // have no shipping line, matching the total they were created with.
+  if (order.shipping) {
+    lineItems.push({
+      price_data: {
+        currency: "aed",
+        product_data: { name: "Shipping" },
+        unit_amount: toFils(order.shipping),
+      },
+      quantity: 1,
+    });
+  }
+
   if (order.fee > 0) {
     lineItems.push({
       price_data: {

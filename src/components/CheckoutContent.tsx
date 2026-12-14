@@ -13,6 +13,7 @@ import {
   type CheckoutAttemptFingerprint,
 } from "@/lib/orderReview";
 import { PAYMENT_METHODS, type PaymentMethodId } from "@/lib/paymentMethods";
+import { SHIPPING_FEE } from "@/lib/checkoutPricing";
 
 type FieldErrors = Partial<
   Record<
@@ -81,7 +82,6 @@ export default function CheckoutContent() {
   const { items, hydrated } = useCart();
   const [shipToDifferent, setShipToDifferent] = useState(false);
   const [payment, setPayment] = useState<PaymentMethodId>("card");
-  const [coupon, setCoupon] = useState("");
   const [errors, setErrors] = useState<FieldErrors>({});
 
   const cartItems = items;
@@ -91,7 +91,7 @@ export default function CheckoutContent() {
   );
   const selectedMethod = PAYMENT_METHODS.find((m) => m.id === payment)!;
   const codFee = "fee" in selectedMethod ? selectedMethod.fee : 0;
-  const total = subtotal + codFee;
+  const total = subtotal + SHIPPING_FEE + codFee;
 
   const handleSubmit = (e: FormEvent<HTMLFormElement>) => {
     e.preventDefault();
@@ -175,6 +175,7 @@ export default function CheckoutContent() {
       paymentLabel: selectedMethod.label,
       items: cartItems,
       subtotal,
+      shipping: SHIPPING_FEE,
       fee: codFee,
       feeLabel: selectedMethod.label,
       total,
@@ -485,10 +486,6 @@ export default function CheckoutContent() {
                 Subscribe to our newsletter
               </label>
 
-              <p className="text-xs text-ink/40">
-                Illustrative checkout details. No information is submitted.
-              </p>
-
               <button
                 type="submit"
                 className="w-full bg-ink py-4 text-xs font-semibold tracking-[0.2em] text-cream transition-opacity hover:opacity-80"
@@ -525,29 +522,13 @@ export default function CheckoutContent() {
                 ))}
               </div>
 
-              <div className="mt-6 flex gap-3">
-                <input
-                  type="text"
-                  value={coupon}
-                  onChange={(e) => setCoupon(e.target.value)}
-                  placeholder="Coupon code"
-                  className="w-full border border-ink/20 bg-white px-4 py-3 text-sm text-ink placeholder:text-ink/40 focus:border-ink focus:outline-none"
-                />
-                <button
-                  type="button"
-                  className="shrink-0 bg-ink px-6 py-3 text-xs font-semibold tracking-[0.2em] text-cream transition-opacity hover:opacity-80"
-                >
-                  APPLY
-                </button>
-              </div>
-
               <div className="mt-6 flex items-center justify-between border-t border-ink/10 pt-6 text-sm">
                 <span className="text-ink/60">Subtotal</span>
                 <span className="text-ink">AED {formatAmount(subtotal)}</span>
               </div>
               <div className="mt-3 flex items-center justify-between text-sm">
                 <span className="text-ink/60">Shipping</span>
-                <span className="text-ink/60">Flat rate</span>
+                <span className="text-ink">AED {formatAmount(SHIPPING_FEE)}</span>
               </div>
               {codFee > 0 && (
                 <div className="mt-3 flex items-center justify-between text-sm">

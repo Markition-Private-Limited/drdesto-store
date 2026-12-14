@@ -35,6 +35,15 @@ export type OrderReviewData = {
   paymentLabel: string;
   items: CartItem[];
   subtotal: number;
+  // Flat AED 20 shipping charge, once per order (never multiplied by item
+  // count or quantity) — see SHIPPING_FEE in checkoutPricing.ts, the only
+  // place this value is set for a real order. Optional so existing orders
+  // created before shipping was charged (which genuinely had none) keep
+  // displaying correctly with no shipping line, instead of retroactively
+  // gaining one they were never charged.
+  shipping?: number;
+  // Payment-method-specific fee — currently only "Cash on delivery" has
+  // one (also AED 20), added on top of shipping, not instead of it.
   fee: number;
   feeLabel: string;
   total: number;

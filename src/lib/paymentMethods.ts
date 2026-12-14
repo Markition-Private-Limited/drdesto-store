@@ -12,13 +12,13 @@ export const PAYMENT_METHODS = [
     id: "check",
     label: "Check payments",
     description:
-      "Please send a check to Store Name, Store Street, Store Town, Store State / County, Store Postcode.",
+      "Payment instructions will be provided by the store after your order is placed.",
   },
   {
     id: "bank",
     label: "Direct bank transfer",
     description:
-      "Make your payment directly into our bank account. Please use your Order ID as the payment reference. Your order will not be shipped until the funds have cleared in our account.",
+      "Bank transfer instructions will be provided by the store after your order is placed.",
   },
   {
     id: "cod",

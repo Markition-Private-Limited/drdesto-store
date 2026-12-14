@@ -8,6 +8,12 @@ export type CalculateOrderResult =
   | { ok: true; value: OrderReviewData }
   | { ok: false; error: string };
 
+// Flat shipping charge: once per order, regardless of how many products or
+// how much quantity is in the cart — never multiplied by item count.
+// Charged on every order (card, COD, check, bank transfer) on top of any
+// payment-method-specific fee (currently only COD's own AED 20 fee).
+export const SHIPPING_FEE = 20;
+
 function slugFromHref(href: string): string {
   return href.replace(/^\/product\//, "");
 }
@@ -47,7 +53,7 @@ export async function calculateVerifiedOrder(
 
   const subtotal = items.reduce((sum, item) => sum + parsePrice(item.price) * item.qty, 0);
   const fee = getFeeForLabel(input.paymentLabel);
-  const total = subtotal + fee;
+  const total = subtotal + SHIPPING_FEE + fee;
 
   return {
     ok: true,
@@ -64,6 +70,7 @@ export async function calculateVerifiedOrder(
       paymentLabel: input.paymentLabel,
       items,
       subtotal,
+      shipping: SHIPPING_FEE,
       fee,
       feeLabel: fee > 0 ? input.paymentLabel : "",
       total,

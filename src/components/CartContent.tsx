@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useEffect } from "react";
 import Image from "next/image";
 import Link from "next/link";
 import { Heart, Minus, Plus, ShoppingBag } from "lucide-react";
@@ -8,6 +8,7 @@ import Navbar from "@/components/Navbar";
 import Footer from "@/components/Footer";
 import Reveal from "@/components/Reveal";
 import { useCart } from "@/context/CartContext";
+import { SHIPPING_FEE } from "@/lib/checkoutPricing";
 
 function parsePrice(price: string): number {
   const n = parseFloat(price.replace(/[^0-9.]/g, ""));
@@ -20,8 +21,6 @@ function formatAmount(n: number): string {
 
 export default function CartContent() {
   const { items, updateQty, removeItem, getMaxQty, notices, refreshStock } = useCart();
-  const [coupon, setCoupon] = useState("");
-  const [couponError, setCouponError] = useState<string | null>(null);
 
   useEffect(() => {
     refreshStock();
@@ -35,14 +34,6 @@ export default function CartContent() {
     (sum, item) => (isBlocked(item.href) ? sum : sum + parsePrice(item.price) * item.qty),
     0
   );
-
-  const handleApplyCode = () => {
-    if (!coupon.trim()) {
-      setCouponError("Please enter a coupon code.");
-      return;
-    }
-    setCouponError("Invalid or expired coupon code.");
-  };
 
   return (
     <div className="flex min-h-full flex-col bg-white">
@@ -201,44 +192,17 @@ export default function CartContent() {
                 <div className="mt-6 border-t border-ink/10 pt-6">
                   <div className="flex items-center justify-between text-sm">
                     <span className="text-ink/60">Shipping</span>
-                    <span className="text-ink/60">To be confirmed</span>
-                  </div>
-                  <div className="mt-3 flex items-center justify-between text-sm">
-                    <span className="text-ink/60">Taxes</span>
-                    <span className="text-ink/60">Where applicable</span>
-                  </div>
-                  <div className="mt-3 flex items-center justify-between text-sm">
-                    <span className="text-ink/60">Discount</span>
-                    <span className="text-ink/60">No code applied</span>
+                    <span className="text-ink">AED {formatAmount(SHIPPING_FEE)}</span>
                   </div>
                 </div>
 
-                <div className="mt-8">
-                  <label htmlFor="coupon" className="text-sm text-ink">
-                    Coupon code
-                  </label>
-                  <input
-                    id="coupon"
-                    type="text"
-                    value={coupon}
-                    onChange={(e) => {
-                      setCoupon(e.target.value);
-                      if (couponError) setCouponError(null);
-                    }}
-                    placeholder="Enter a code"
-                    className="mt-2 w-full border border-ink/20 bg-white px-4 py-3 text-sm text-ink placeholder:text-ink/40 focus:border-ink focus:outline-none"
-                  />
-                  {couponError && (
-                    <p className="mt-2 text-xs text-red-700/80">{couponError}</p>
-                  )}
-                  <button
-                    type="button"
-                    onClick={handleApplyCode}
-                    className="mt-3 w-full border border-ink py-3 text-xs font-semibold tracking-[0.2em] text-ink transition-colors hover:bg-ink hover:text-cream"
-                  >
-                    APPLY CODE
-                  </button>
+                <div className="mt-6 flex items-center justify-between border-t border-ink/10 pt-6">
+                  <p className="text-sm text-ink">Estimated total &nbsp;&middot;&nbsp; AED</p>
+                  <p className="text-xl text-ink">{formatAmount(subtotal + SHIPPING_FEE)}</p>
                 </div>
+                <p className="mt-2 text-xs text-ink/40">
+                  Cash on delivery adds an AED 20 fee at checkout.
+                </p>
 
                 {hasBlockedItems ? (
                   <>
@@ -260,9 +224,6 @@ export default function CartContent() {
                     PROCEED TO CHECKOUT
                   </Link>
                 )}
-                <p className="mt-4 text-xs leading-relaxed text-ink/40">
-                  Prototype note: checkout previews the CeraVe cleanser sample order.
-                </p>
               </Reveal>
             </div>
           )}

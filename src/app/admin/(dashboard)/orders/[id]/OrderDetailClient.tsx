@@ -179,6 +179,12 @@ export default function OrderDetailClient({ order }: { order: Order }) {
                 <span className="text-ink/60">Subtotal</span>
                 <span className="text-ink">AED {order.subtotal.toFixed(2)}</span>
               </div>
+              {!!order.shipping && (
+                <div className="flex items-center justify-between">
+                  <span className="text-ink/60">Shipping</span>
+                  <span className="text-ink">AED {order.shipping.toFixed(2)}</span>
+                </div>
+              )}
               {order.fee > 0 && (
                 <div className="flex items-center justify-between">
                   <span className="text-ink/60">{order.feeLabel}</span>
