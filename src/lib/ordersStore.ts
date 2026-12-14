@@ -127,6 +127,77 @@ export async function getOrderForTracking(
   };
 }
 
+export type OrderConfirmationInfo = {
+  id: string;
+  status: OrderStatus;
+  paymentStatus: PaymentStatus | null;
+  customerName: string;
+  items: Order["items"];
+  subtotal: number;
+  fee: number;
+  feeLabel: string;
+  total: number;
+};
+
+// Public-facing lookup for the post-Stripe-redirect confirmation page.
+// Requires the exact Stripe Checkout Session id attached to this order
+// (via success_url's {CHECKOUT_SESSION_ID} placeholder) as a second
+// factor — the same session-id binding the webhook already enforces
+// before any payment-state mutation (see paymentTransitions.ts and the
+// webhook route) — so an order id alone is never enough to look up or
+// display anything here. Returns only what the confirmation page needs to
+// render: never email, phone, address, Stripe ids, or the idempotency
+// key/fingerprint. A wrong id, a right id with no stripeSessionId (e.g. a
+// COD/bank-transfer order, which never goes through this path), and a
+// right id with a mismatched session id are all indistinguishable to the
+// caller (all resolve to `null`), so this can't be used to probe whether
+// an order id exists or to guess session ids. This function never writes
+// anything — payment status here is read-only, exactly as stored; it is
+// only ever changed by the webhook.
+export async function getOrderForConfirmation(
+  id: string,
+  sessionId: string
+): Promise<OrderConfirmationInfo | null> {
+  const trimmedId = id.trim();
+  const trimmedSessionId = sessionId.trim();
+  if (!trimmedId || !trimmedSessionId) return null;
+
+  const collection = await getCollection();
+  const order = await collection.findOne(
+    { id: trimmedId },
+    {
+      projection: {
+        _id: 0,
+        id: 1,
+        status: 1,
+        paymentStatus: 1,
+        stripeSessionId: 1,
+        customerName: 1,
+        items: 1,
+        subtotal: 1,
+        fee: 1,
+        feeLabel: 1,
+        total: 1,
+      },
+    }
+  );
+  if (!order || !order.stripeSessionId || order.stripeSessionId !== trimmedSessionId) {
+    return null;
+  }
+
+  return {
+    id: order.id,
+    status: order.status,
+    paymentStatus: order.paymentStatus ?? null,
+    customerName: order.customerName,
+    items: order.items,
+    subtotal: order.subtotal,
+    fee: order.fee,
+    feeLabel: order.feeLabel,
+    total: order.total,
+  };
+}
+
 // Creates an order keyed by idempotencyKey rather than by the freshly
 // generated order `id`: the upsert's match filter is the idempotency key,
 // so two requests racing on the same key can never both insert. `isNew`

@@ -62,7 +62,7 @@ async function createStripeSessionForOrder(order: Order, origin: string) {
     {
       mode: "payment",
       line_items: lineItems,
-      success_url: `${origin}/checkout/confirmation?orderId=${order.id}`,
+      success_url: `${origin}/checkout/confirmation?orderId=${order.id}&session_id={CHECKOUT_SESSION_ID}`,
       cancel_url: `${origin}/checkout/review`,
       customer_email: order.email,
       client_reference_id: order.id,
