@@ -1,4 +1,4 @@
-import { NextResponse } from "next/server";
+import { NextResponse, after } from "next/server";
 import type Stripe from "stripe";
 import { getStripe } from "@/lib/stripe";
 import { getOrderById, markOrderPaid, markOrderPaymentNotCompleted } from "@/lib/ordersStore";
@@ -21,6 +21,11 @@ const deps: ProcessorDeps = {
   markPaid: markOrderPaid,
   markNotCompleted: markOrderPaymentNotCompleted,
   sendPaidConfirmation: attemptPaidConfirmationEmail,
+  // Lets the paid-confirmation email run after this response is sent
+  // (via Vercel's waitUntil, under next/server's after()) instead of
+  // inside the request's own response time — see the comment in
+  // stripeWebhookProcessor.ts's handlePaidSession for why.
+  scheduleAfterResponse: after,
   leaseMs: DEFAULT_LEASE_MS,
 };
 

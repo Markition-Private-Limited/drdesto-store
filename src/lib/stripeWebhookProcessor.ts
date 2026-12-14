@@ -27,6 +27,16 @@ export type ProcessorDeps = {
   // throw in a way that affects the webhook's own response; any error is
   // caught locally where this is called, not here.
   sendPaidConfirmation: (order: Order) => Promise<void>;
+  // Schedules work to run after the webhook's HTTP response has already
+  // been sent, so a slow or stalled downstream call (Resend's API, an
+  // extra MongoDB round trip) can never add to the webhook's own response
+  // latency or push it past Stripe's/the platform's timeout — which would
+  // otherwise risk Stripe treating a successfully-processed event as
+  // failed and retrying it unnecessarily. Production wiring passes
+  // `after` from "next/server" (backed by Vercel's waitUntil, so the work
+  // still runs to completion); tests pass a synchronous stub that awaits
+  // the callback immediately, so assertions stay deterministic.
+  scheduleAfterResponse: (fn: () => Promise<void> | void) => void;
   leaseMs: number;
   generateOwnerToken?: () => string;
 };
@@ -157,16 +167,31 @@ async function handlePaidSession(
   // fencing (see src/lib/email.ts) makes this safe to call every time
   // without risking a duplicate send — it's exactly what lets a webhook
   // retry recover from that crash window. Never reached for "not_found"
-  // or "unexpected_state". Caught locally: an email failure here must
-  // never undo the payment transition above or turn this webhook into a
-  // 500 response — see the outer try/catch in processStripeEvent, which
-  // this is deliberately kept out of.
+  // or "unexpected_state".
+  //
+  // Scheduled via scheduleAfterResponse rather than awaited inline: the
+  // payment transition above has already committed, so the webhook can
+  // (and should) respond to Stripe immediately. Awaiting the full
+  // Resend round trip here would add the email's latency directly to the
+  // webhook's own response time, risking a platform/Stripe timeout on an
+  // otherwise-successful event — which would make Stripe retry an event
+  // that already succeeded, and could cause this exact symptom: the order
+  // correctly shows "Paid" (markPaid already committed) while the
+  // confirmation email never gets attempted or logged, because the
+  // function was torn down before the send ever ran. Caught locally
+  // inside the scheduled callback: an email failure here must never undo
+  // the payment transition above or turn this webhook into a 500
+  // response — see the outer try/catch in processStripeEvent, which this
+  // is deliberately kept out of.
   if (result.outcome === "updated" || result.outcome === "already_paid") {
-    try {
-      await deps.sendPaidConfirmation(result.order);
-    } catch (err) {
-      console.error(`Stripe webhook: paid-confirmation email failed for order ${orderId}:`, err);
-    }
+    const order = result.order;
+    deps.scheduleAfterResponse(async () => {
+      try {
+        await deps.sendPaidConfirmation(order);
+      } catch (err) {
+        console.error(`Stripe webhook: paid-confirmation email failed for order ${orderId}:`, err);
+      }
+    });
   }
 }
 

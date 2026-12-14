@@ -257,7 +257,13 @@ export async function attemptDelivery(
   const claim = await claimDeliveryAutomatic(collection, emailType, order.id, ownerToken);
   if (!claim.claimed) {
     // Already sent, currently held by another valid (live) lease, or not
-    // yet due for retry — never a duplicate send, never an error.
+    // yet due for retry — never a duplicate send, never an error. Still
+    // logged (not an error-level log — this is an expected outcome, not a
+    // failure) so a "why didn't this email send" investigation has a
+    // trail to follow instead of pure silence.
+    console.log(
+      `attemptDelivery: skipped ${emailType}/${order.id} — not claimed (reason: ${claim.reason}).`
+    );
     return;
   }
 
@@ -289,10 +295,14 @@ export async function attemptDelivery(
     if (result.error) {
       // Resend's API responded — the outcome is definitely known: it was
       // rejected. Safe to treat as an ordinary, retryable failure.
+      console.error(
+        `attemptDelivery: Resend rejected ${emailType}/${order.id}: ${result.error.message}`
+      );
       await markFailed(collection, emailType, order.id, ownerToken, result.error.message);
       return;
     }
 
+    console.log(`attemptDelivery: sent ${emailType}/${order.id} (Resend id ${result.data.id}).`);
     await markSent(collection, emailType, order.id, ownerToken, result.data.id);
   } catch (err) {
     if (err instanceof MissingResendApiKeyError) {

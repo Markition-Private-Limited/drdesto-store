@@ -67,6 +67,12 @@ function makeDeps(overrides: Partial<ProcessorDeps> = {}): ProcessorDeps {
       .fn()
       .mockResolvedValue({ outcome: "updated", order: makeOrder({ paymentStatus: "expired" }) }),
     sendPaidConfirmation: vi.fn().mockResolvedValue(undefined),
+    // Production passes next/server's after() (fire-after-response, via
+    // Vercel's waitUntil). Tests await the callback immediately instead,
+    // so every assertion below stays synchronous and deterministic.
+    scheduleAfterResponse: vi.fn((fn: () => Promise<void> | void) => {
+      void fn();
+    }),
     leaseMs: 45_000,
     generateOwnerToken: () => "owner-token",
     ...overrides,
@@ -339,6 +345,28 @@ describe("processStripeEvent — paid-confirmation email", () => {
       markPaid: vi.fn().mockResolvedValue({ outcome: "already_paid", order: paidOrder }),
     });
     await processStripeEvent(makeSessionEvent({}, "evt_retry"), deps);
+    expect(deps.sendPaidConfirmation).toHaveBeenCalledWith(paidOrder);
+  });
+
+  it("schedules the paid-confirmation email via scheduleAfterResponse instead of awaiting it inline — a slow/stalled email send never delays the webhook's own response", async () => {
+    // Root-cause regression test: before this fix, sendPaidConfirmation was
+    // awaited directly inside handlePaidSession, so the webhook's response
+    // time included the full Resend round trip. On a platform with a
+    // request execution limit (e.g. Vercel), a slow send could make the
+    // response itself time out — Stripe would then retry an event that had
+    // already succeeded, and the email attempt could be torn down
+    // mid-flight with no error ever logged. A promise that intentionally
+    // never resolves during this test proves the response no longer waits
+    // on it.
+    const paidOrder = makeOrder({ paymentStatus: "paid" });
+    const neverResolves = new Promise<void>(() => {});
+    const deps = makeDeps({
+      markPaid: vi.fn().mockResolvedValue({ outcome: "updated", order: paidOrder }),
+      sendPaidConfirmation: vi.fn().mockReturnValue(neverResolves),
+    });
+    const result = await processStripeEvent(makeSessionEvent(), deps);
+    expect(result).toEqual({ httpStatus: 200, body: { received: true } });
+    expect(deps.scheduleAfterResponse).toHaveBeenCalledTimes(1);
     expect(deps.sendPaidConfirmation).toHaveBeenCalledWith(paidOrder);
   });
 });
