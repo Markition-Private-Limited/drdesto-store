@@ -283,16 +283,47 @@ export async function markOrderPaymentNotCompleted(
   return applyOrderNotCompleted(collection, id, status);
 }
 
+// Distinguishes a genuine transition from a no-op (the admin re-saving the
+// status the order already has) and a missing order — callers must react
+// differently to each rather than treating any non-match the same way.
+// "unchanged" and "not_found" are both legitimate, successful outcomes,
+// not errors.
+export type StatusUpdateOutcome =
+  | { outcome: "updated"; order: Order; previousStatus: OrderStatus }
+  | { outcome: "unchanged"; order: Order }
+  | { outcome: "not_found" };
+
 export async function updateOrderStatus(
   id: string,
   status: OrderStatus
-): Promise<Order | null> {
+): Promise<StatusUpdateOutcome> {
   const collection = await getCollection();
   const updatedAt = new Date().toISOString();
-  const result = await collection.findOneAndUpdate(
-    { id },
+
+  // Atomic: the filter only matches a document whose current status is
+  // genuinely different from the requested one, so two requests racing to
+  // set the same status can never both report "updated" — at most one
+  // write can match a given document at a time, and whichever loses the
+  // race simply finds nothing left to update (surfaced below as
+  // "unchanged"). Never touches paymentStatus — that field is owned
+  // exclusively by applyOrderPaid/applyOrderNotCompleted.
+  const before = await collection.findOneAndUpdate(
+    { id, status: { $ne: status } },
     { $set: { status, updatedAt } },
-    { returnDocument: "after", projection: { _id: 0 } }
+    { returnDocument: "before", projection: { _id: 0 } }
   );
-  return result ?? null;
+  if (before) {
+    return {
+      outcome: "updated",
+      // `before` is the pre-update document — apply the same $set fields
+      // ourselves rather than issuing a second round trip to re-read it.
+      order: { ...before, status, updatedAt },
+      previousStatus: before.status,
+    };
+  }
+
+  // The filter didn't match — find out why, rather than assuming.
+  const current = await collection.findOne({ id }, { projection: { _id: 0 } });
+  if (!current) return { outcome: "not_found" };
+  return { outcome: "unchanged", order: current };
 }

@@ -1,6 +1,6 @@
 import crypto from "crypto";
 import { Resend } from "resend";
-import type { Order } from "@/lib/orderFormat";
+import { ORDER_STATUS_LABELS, type Order, type OrderStatus } from "@/lib/orderFormat";
 import { formatPrice } from "@/lib/productFormat";
 import {
   DELIVERIES_COLLECTION,
@@ -223,6 +223,70 @@ export function buildPaidConfirmationEmail(order: Order): EmailContent {
   return { subject: `Order ${order.id} payment confirmed — Dr Desto Store`, html, text };
 }
 
+// Separate, appropriate wording per fulfillment status — never a delivery
+// date, tracking number, shipping carrier, or payment detail, none of
+// which this store's admin UI actually captures. "pending" and
+// "processing" intentionally do not claim anything has shipped; only
+// "shipped"/"delivered" describe movement, and only in terms the order
+// itself already confirms (nothing invented).
+function statusUpdateCopy(status: OrderStatus): { heading: string; body: string } {
+  switch (status) {
+    case "pending":
+      return {
+        heading: "Your order is pending",
+        body: "Your order is being reviewed and will be processed shortly.",
+      };
+    case "processing":
+      return {
+        heading: "Your order is being processed",
+        body: "We're now preparing your order.",
+      };
+    case "shipped":
+      return {
+        heading: "Your order has shipped",
+        body: "Your order is on its way to you.",
+      };
+    case "delivered":
+      return {
+        heading: "Your order has been delivered",
+        body: "Your order has been marked as delivered. We hope you enjoy it!",
+      };
+    case "cancelled":
+      return {
+        heading: "Your order has been cancelled",
+        body: "Your order has been cancelled. If you weren't expecting this, please contact us.",
+      };
+  }
+}
+
+export function buildStatusUpdateEmail(order: Order, newStatus: OrderStatus): EmailContent {
+  const name = escapeHtml(order.customerName);
+  const orderId = escapeHtml(order.id);
+  const { heading, body } = statusUpdateCopy(newStatus);
+  const headingEsc = escapeHtml(heading);
+  const bodyEsc = escapeHtml(body);
+  const statusLabel = escapeHtml(ORDER_STATUS_LABELS[newStatus]);
+
+  const html = `
+    <h1>${headingEsc}</h1>
+    <p>Hi ${name},</p>
+    <p>${bodyEsc}</p>
+    <p>Order <strong>${orderId}</strong> is now: <strong>${statusLabel}</strong>.</p>
+  `;
+
+  const text = [
+    heading,
+    ``,
+    `Hi ${order.customerName},`,
+    ``,
+    body,
+    ``,
+    `Order ${order.id} is now: ${ORDER_STATUS_LABELS[newStatus]}.`,
+  ].join("\n");
+
+  return { subject: `Order ${order.id} update: ${heading} — Dr Desto Store`, html, text };
+}
+
 // --- Claim / send / record orchestration --------------------------------
 
 // Only these three non-Stripe payment statuses are ever eligible for an
@@ -363,4 +427,63 @@ export async function attemptPaidConfirmationEmail(order: Order): Promise<void> 
   } catch (err) {
     console.error(`attemptPaidConfirmationEmail failed for order ${order.id}:`, err);
   }
+}
+
+// The injectable core, mirroring attemptDelivery's shape: tests supply a
+// mock SendEmailFn here directly, exactly as they do for attemptDelivery,
+// instead of going through the real Resend client. Never throws.
+export async function sendStatusUpdateEmail(
+  sendEmail: SendEmailFn,
+  order: Order,
+  newStatus: OrderStatus
+): Promise<void> {
+  try {
+    const content = buildStatusUpdateEmail(order, newStatus);
+    const idempotencyKey = `status_update:${order.id}:${newStatus}:${crypto.randomUUID()}`;
+    const result = await sendEmail(
+      {
+        from: FROM_ADDRESS,
+        to: order.email,
+        replyTo: REPLY_TO_ADDRESS,
+        subject: content.subject,
+        html: content.html,
+        text: content.text,
+        tags: [
+          { name: "orderId", value: order.id },
+          { name: "emailType", value: "status_update" },
+          { name: "status", value: newStatus },
+        ],
+      },
+      { idempotencyKey }
+    );
+    if (result.error) {
+      console.error(`attemptStatusUpdateEmail: Resend rejected status_update/${order.id}: ${result.error.message}`);
+      return;
+    }
+    console.log(
+      `attemptStatusUpdateEmail: sent status_update/${order.id} -> "${newStatus}" (Resend id ${result.data.id}).`
+    );
+  } catch (err) {
+    console.error(`attemptStatusUpdateEmail failed for order ${order.id}:`, err);
+  }
+}
+
+// Production wrapper for the admin-triggered order-status-update email.
+// Deliberately does NOT go through getDeliveriesCollection/attemptDelivery
+// or any orderEmailDeliveries claim/lease record: that machinery exists
+// for order_confirmation/paid_confirmation, each of which is meant to
+// happen at most once ever per order — a status update is the opposite
+// shape, legitimately firing once per genuine transition
+// (pending -> processing -> shipped -> ...), so a single per-order
+// delivery row keyed only on (emailType, orderId) would wrongly treat the
+// second real transition as an already-sent duplicate. Duplicate
+// prevention here instead lives entirely in the caller
+// (ordersStore.updateOrderStatus's atomic `status: { $ne: status }`
+// filter) — this function sends unconditionally once called, with its own
+// random-per-call idempotency key to protect only against Resend-level
+// network retries of this one call, not against being called twice for
+// two different transitions. Never throws — every failure is caught and
+// logged, so a problem here can never fail the admin status-update API.
+export async function attemptStatusUpdateEmail(order: Order, newStatus: OrderStatus): Promise<void> {
+  await sendStatusUpdateEmail(sendViaResend, order, newStatus);
 }

@@ -5,15 +5,18 @@ vi.mock("@/lib/mongodb", () => ({ getDb: vi.fn() }));
 import {
   attemptDelivery,
   attemptPaidConfirmationEmail,
+  attemptStatusUpdateEmail,
   buildOrderConfirmationEmail,
   buildPaidConfirmationEmail,
+  buildStatusUpdateEmail,
   MissingResendApiKeyError,
+  sendStatusUpdateEmail,
   type SendEmailFn,
 } from "@/lib/email";
 import { getDb } from "@/lib/mongodb";
 import { ensurePendingDelivery, claimDeliveryAutomatic, deliveryId } from "@/lib/emailDelivery";
 import { createMockDeliveryCollection } from "./emailDeliveryMock";
-import type { Order } from "@/lib/orderFormat";
+import { ORDER_STATUSES, type Order, type OrderStatus } from "@/lib/orderFormat";
 
 function makeOrder(overrides: Partial<Order> = {}): Order {
   return {
@@ -275,5 +278,91 @@ describe("attemptPaidConfirmationEmail — paid-status guard", () => {
     expect(getDb).toHaveBeenCalledTimes(1);
     expect(col.dump()).toHaveLength(1);
     expect(col.dump()[0]._id).toBe(deliveryId("paid_confirmation", order.id));
+  });
+});
+
+describe("buildStatusUpdateEmail — content", () => {
+  it.each(ORDER_STATUSES)("has distinct, non-empty HTML and text wording for status %s", (status: OrderStatus) => {
+    const order = makeOrder();
+    const content = buildStatusUpdateEmail(order, status);
+    expect(content.html).toContain(order.id);
+    expect(content.text).toContain(order.id);
+    expect(content.html.length).toBeGreaterThan(0);
+    expect(content.text.length).toBeGreaterThan(0);
+    expect(content.subject).toContain(order.id);
+  });
+
+  it("every status produces wording distinct from every other status", () => {
+    const order = makeOrder();
+    const bodies = ORDER_STATUSES.map((status) => buildStatusUpdateEmail(order, status).text);
+    expect(new Set(bodies).size).toBe(ORDER_STATUSES.length);
+  });
+
+  it("cancellation wording clearly says the order was cancelled", () => {
+    const content = buildStatusUpdateEmail(makeOrder(), "cancelled");
+    expect(content.html.toLowerCase()).toContain("cancelled");
+    expect(content.text.toLowerCase()).toContain("cancelled");
+  });
+
+  it("never invents a delivery date, tracking number, shipping carrier, or payment detail", () => {
+    for (const status of ORDER_STATUSES) {
+      const content = buildStatusUpdateEmail(makeOrder(), status);
+      const combined = `${content.html} ${content.text}`.toLowerCase();
+      expect(combined).not.toMatch(/track(ing)?\s*(number|id|#)/);
+      expect(combined).not.toMatch(/\bcourier\b|\bdhl\b|\baramex\b|\bfedex\b|\bups\b/);
+      expect(combined).not.toMatch(/\betd\b|estimated delivery|arrive(s)? (on|by)/);
+      expect(combined).not.toMatch(/bank account|card ending|iban/);
+    }
+  });
+
+  it("escapes HTML-significant customer-controlled values", () => {
+    const order = makeOrder({ customerName: `<script>alert("x")</script>` });
+    const content = buildStatusUpdateEmail(order, "shipped");
+    expect(content.html).not.toContain("<script>");
+    expect(content.html).toContain("&lt;script&gt;");
+  });
+});
+
+describe("sendStatusUpdateEmail / attemptStatusUpdateEmail — orchestration", () => {
+  it("sends exactly one notification for a genuine status change", async () => {
+    const sendEmail: SendEmailFn = vi.fn().mockResolvedValue({ data: { id: "resend_status_1" }, error: null });
+    const order = makeOrder();
+
+    await sendStatusUpdateEmail(sendEmail, order, "shipped");
+
+    expect(sendEmail).toHaveBeenCalledTimes(1);
+    const [payload] = vi.mocked(sendEmail).mock.calls[0];
+    expect(payload.to).toBe(order.email);
+    expect(payload.html).toContain(order.id);
+  });
+
+  it("uses a unique idempotency key per call — two different transitions never collide", async () => {
+    const sendEmail: SendEmailFn = vi.fn().mockResolvedValue({ data: { id: "resend_status_1" }, error: null });
+    const order = makeOrder();
+
+    await sendStatusUpdateEmail(sendEmail, order, "processing");
+    await sendStatusUpdateEmail(sendEmail, order, "shipped");
+
+    const keys = vi.mocked(sendEmail).mock.calls.map((call) => call[1].idempotencyKey);
+    expect(new Set(keys).size).toBe(2);
+  });
+
+  it("a Resend rejection is caught and logged, never thrown", async () => {
+    const sendEmail: SendEmailFn = vi.fn().mockResolvedValue({ data: null, error: { message: "invalid_to_address" } });
+    await expect(sendStatusUpdateEmail(sendEmail, makeOrder(), "delivered")).resolves.toBeUndefined();
+  });
+
+  it("a thrown/uncertain send error is caught and logged, never thrown — never affects the caller", async () => {
+    const sendEmail: SendEmailFn = vi.fn().mockRejectedValue(new Error("network timeout"));
+    await expect(sendStatusUpdateEmail(sendEmail, makeOrder(), "cancelled")).resolves.toBeUndefined();
+  });
+
+  it("the missing-RESEND_API_KEY failure (real sendViaResend, no key in this test env) is caught and logged, never thrown", async () => {
+    // attemptStatusUpdateEmail (the production wrapper) goes through the
+    // real sendViaResend/getResendClient — unconfigured in this test
+    // environment, so this exercises the exact failure path a deployment
+    // without RESEND_API_KEY would hit, proving it never escapes to the
+    // caller (the admin status-update API).
+    await expect(attemptStatusUpdateEmail(makeOrder(), "processing")).resolves.toBeUndefined();
   });
 });

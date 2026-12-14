@@ -1,8 +1,9 @@
-import { NextResponse } from "next/server";
+import { NextResponse, after } from "next/server";
 import { cookies } from "next/headers";
 import { ADMIN_SESSION_COOKIE, isValidSessionToken } from "@/lib/adminAuth";
 import { getOrderById, updateOrderStatus } from "@/lib/ordersStore";
 import { isOrderStatus } from "@/lib/orderFormat";
+import { attemptStatusUpdateEmail } from "@/lib/email";
 
 async function isAuthenticated(): Promise<boolean> {
   const cookieStore = await cookies();
@@ -39,9 +40,28 @@ export async function PATCH(
     return NextResponse.json({ error: "Invalid status." }, { status: 400 });
   }
 
-  const order = await updateOrderStatus(id, status);
-  if (!order) {
+  const result = await updateOrderStatus(id, status);
+
+  if (result.outcome === "not_found") {
     return NextResponse.json({ error: "Not found" }, { status: 404 });
   }
-  return NextResponse.json({ order });
+
+  // Only a genuine transition gets a notification — "unchanged" (the
+  // admin re-saving the status the order already has) never does.
+  // Scheduled via after() rather than awaited inline so a slow Resend
+  // call never delays this response — see the same pattern (and the
+  // reasoning for it) in src/lib/stripeWebhookProcessor.ts.
+  if (result.outcome === "updated") {
+    const order = result.order;
+    const newStatus = order.status;
+    after(async () => {
+      try {
+        await attemptStatusUpdateEmail(order, newStatus);
+      } catch (err) {
+        console.error(`Admin order status update: notification email failed for order ${order.id}:`, err);
+      }
+    });
+  }
+
+  return NextResponse.json({ order: result.order });
 }
