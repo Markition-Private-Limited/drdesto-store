@@ -3,6 +3,7 @@ import type Stripe from "stripe";
 import type { Order } from "@/lib/orderFormat";
 import type { PaymentTransitionOutcome } from "@/lib/ordersStore";
 import type { ClaimOutcome } from "@/lib/stripeEvents";
+import type { RefundResult } from "@/lib/refundTransitions";
 
 // Everything the processor needs from the outside world, injected so tests
 // can supply mocks instead of a real database/Stripe connection. Production
@@ -27,6 +28,11 @@ export type ProcessorDeps = {
   // throw in a way that affects the webhook's own response; any error is
   // caught locally where this is called, not here.
   sendPaidConfirmation: (order: Order) => Promise<void>;
+  // Reconciles an async refund-status change reported by Stripe (see
+  // handleRefundUpdated) into the order's own refundStatus. Shares the
+  // exact same fencing rules as refundTransitions.applyRefundResult: only
+  // ever moves an order out of "requested"/"pending", never "succeeded".
+  applyRefundResult: (id: string, result: RefundResult) => Promise<Order | undefined>;
   // Schedules work to run after the webhook's HTTP response has already
   // been sent, so a slow or stalled downstream call (Resend's API, an
   // extra MongoDB round trip) can never add to the webhook's own response
@@ -224,6 +230,111 @@ async function handleUnpaidSession(
   logTransitionOutcome(status, orderId, result);
 }
 
+// Thrown when a refund event's order id (from its own metadata — refunds
+// have no client_reference_id) doesn't resolve to an order, or resolves to
+// one whose stored stripeRefundId doesn't match this exact refund. Handled
+// identically to a missing/mismatched order elsewhere in this file: a
+// clearly logged, retryable failure, never a silent success — this must
+// never reach the mutation below, so a refund event can never be used to
+// alter the wrong order's refund state.
+class RefundIdentityMismatchError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = "RefundIdentityMismatchError";
+  }
+}
+
+function refundResultFromStripeStatus(refund: Stripe.Refund): RefundResult {
+  if (refund.status === "succeeded") {
+    return { status: "succeeded", stripeRefundId: refund.id, amount: refund.amount, currency: refund.currency };
+  }
+  if (refund.status === "pending" || refund.status === "requires_action") {
+    return { status: "pending", stripeRefundId: refund.id, amount: refund.amount, currency: refund.currency };
+  }
+  return {
+    status: "failed",
+    stripeRefundId: refund.id,
+    reason: refund.failure_reason || `Stripe reported refund status "${refund.status ?? "null"}".`,
+  };
+}
+
+// Reconciles an asynchronous refund-status change (a refund that was
+// "pending" at creation time later settling as succeeded or failed, or a
+// refund's recorded status being corrected by Stripe). Deliberately never
+// creates or initiates a refund itself — that only ever happens via
+// refundService.attemptOrderRefund, called from the admin order-status
+// route. This handler only ever reconciles the result of a refund that
+// already exists.
+async function handleRefundUpdated(
+  refund: Stripe.Refund,
+  deps: ProcessorDeps,
+  eventId: string,
+  ownerToken: string
+): Promise<void> {
+  const orderId = refund.metadata?.orderId;
+  if (!orderId) return;
+
+  // Identity binding — requires both orderId AND attemptId. The attemptId is
+  // what links this webhook event to this order's current attempt, not just
+  // to the order. Without it we cannot know which attempt this event belongs
+  // to, so we treat it as unverifiable and throw (retryable) rather than
+  // apply it blindly. Any refund our code creates will always have attemptId
+  // in its metadata (see the createStripeRefund call in route.ts).
+  const attemptId = refund.metadata?.attemptId;
+  if (!attemptId) {
+    throw new RefundIdentityMismatchError(
+      `Stripe refund webhook: missing attemptId in refund metadata for order "${orderId}" ` +
+        `(refund "${refund.id}"). Cannot verify which attempt this event belongs to.`
+    );
+  }
+
+  const order = await deps.getOrder(orderId);
+  if (!order) {
+    throw new RefundIdentityMismatchError(`Stripe refund webhook: unknown order id "${orderId}"`);
+  }
+
+  // Stale-event guard: if the event's attemptId doesn't match the order's
+  // current refundAttemptId, this event was for a superseded attempt and must
+  // be safely ignored — not retried (retrying would never help, since the
+  // order has moved on). Log and return normally so processStripeEvent calls
+  // complete() and acks 200 to Stripe, preventing infinite retries.
+  if (order.refundAttemptId !== attemptId) {
+    console.log(
+      `Stripe refund webhook: stale event for order "${orderId}" — ` +
+        `event has attemptId "${attemptId}", order has "${order.refundAttemptId ?? "none"}". Ignoring.`
+    );
+    return;
+  }
+
+  // Secondary defensive check: if the order already has a stripeRefundId
+  // recorded AND it differs from this refund's id despite a matching
+  // attemptId, something is genuinely inconsistent — throw rather than apply
+  // potentially wrong data.
+  if (order.stripeRefundId && order.stripeRefundId !== refund.id) {
+    throw new RefundIdentityMismatchError(
+      `Stripe refund webhook: refund id mismatch for order "${orderId}" despite matching attemptId ` +
+        `(order has refundId "${order.stripeRefundId}", event has "${refund.id}"). Unexpected inconsistency.`
+    );
+  }
+
+  const stillOwn = await deps.renew(eventId, ownerToken, deps.leaseMs);
+  if (!stillOwn) {
+    throw new LeaseLostError();
+  }
+
+  const result = await deps.applyRefundResult(orderId, refundResultFromStripeStatus(refund));
+  if (!result) {
+    // Not an error — applyRefundResult's own fencing (only "requested"/
+    // "pending" can be moved) means this is a no-op exactly when the
+    // refund was already reconciled by an earlier delivery of this or a
+    // later event, or (in principle) already reached "succeeded" via some
+    // other path. Nothing further to do either way.
+    console.log(`Stripe refund webhook: order ${orderId} refund reconciliation was a no-op (already resolved).`);
+    return;
+  }
+  console.log(`Stripe refund webhook: order ${orderId} refund reconciled to "${result.refundStatus}".`);
+}
+
 function defaultGenerateOwnerToken(): string {
   return crypto.randomUUID();
 }
@@ -270,6 +381,24 @@ export async function processStripeEvent(event: Stripe.Event, deps: ProcessorDep
         );
         break;
       }
+      // Stripe documents "refund.updated" as the event that covers status
+      // updates for every refund, regardless of payment method — the
+      // correct primary source for reconciliation. "charge.refund.updated"
+      // is kept alongside it purely as additional compatibility coverage:
+      // Stripe's older, payment-method-scoped refund-update event, in case
+      // it's still configured on the Dashboard's webhook endpoint for some
+      // payment methods. Both carry the same Stripe.Refund object shape
+      // and are handled identically — see handleRefundUpdated. Receiving
+      // both for the same underlying refund update is itself safe: each
+      // is its own Stripe event id, so the claim/complete lease machinery
+      // treats a second one as an ordinary (even if redundant) delivery,
+      // and applyRefundResult's own fencing makes the second write a
+      // harmless no-op once the first has already resolved it.
+      case "refund.updated":
+      case "charge.refund.updated": {
+        await handleRefundUpdated(event.data.object as Stripe.Refund, deps, event.id, ownerToken);
+        break;
+      }
       default:
         break;
     }
@@ -303,4 +432,4 @@ export async function processStripeEvent(event: Stripe.Event, deps: ProcessorDep
 
 // Re-exported for tests that want to assert on the error type without
 // importing it from deep inside this module's internals.
-export { LeaseLostError, SessionIdMismatchError };
+export { LeaseLostError, SessionIdMismatchError, RefundIdentityMismatchError };

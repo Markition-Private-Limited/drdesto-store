@@ -47,6 +47,49 @@ export const PAYMENT_STATUS_LABELS: Record<PaymentStatus, string> = {
   check_pending: "Awaiting check",
 };
 
+// Tracks an admin-triggered Stripe refund, entirely separate from
+// PaymentStatus above (which only ever moves forward from
+// "awaiting_payment" toward "paid" or a terminal non-payment state — see
+// paymentTransitions.ts). An order's paymentStatus stays "paid" even after
+// a successful refund; refundStatus is what actually answers "did the
+// customer get their money back."
+// "requested": we've committed (via an atomic Mongo claim) to calling
+//   Stripe's Refund API for this attempt, before that call has been made —
+//   a very short-lived state used to fence concurrent cancellations/
+//   retries. Recoverable after a crash: see refundTransitions.ts's
+//   stale-"requested" reclaim.
+// "pending": Stripe accepted the refund but it hasn't settled yet (some
+//   payment methods confirm asynchronously) — must never be presented to
+//   the customer as money already returned.
+// "succeeded": Stripe has confirmed the refund completed.
+// "failed": Stripe gave a *definite* answer that no refund resulted —
+//   either the Refund object itself reports "failed"/"canceled", or
+//   Stripe's API rejected the request outright with an error response.
+//   Because this is a confirmed negative (Stripe is known to have NOT
+//   created a refund), a deliberate new attempt is allowed to start from
+//   here, with a brand-new refundAttemptId/idempotency key.
+// "ambiguous": the Stripe API call itself threw (network failure, timeout,
+//   or anything else that doesn't tell us whether Stripe ever received or
+//   processed the request). This is NOT the same as "failed": we do not
+//   know whether a real refund already exists on Stripe's side. A new
+//   attempt (new idempotency key) must never be allowed from here — doing
+//   so could create a second real refund if the original request actually
+//   succeeded but its response was merely lost. The only safe next step
+//   is to retry the SAME attempt (same refundAttemptId, same idempotency
+//   key), which either replays Stripe's cached original outcome or makes
+//   the one real attempt if Stripe never received it — see
+//   refundService.ts and refundTransitions.ts's claimAmbiguousRetry.
+export const REFUND_STATUSES = ["requested", "pending", "succeeded", "failed", "ambiguous"] as const;
+export type RefundStatus = (typeof REFUND_STATUSES)[number];
+
+export const REFUND_STATUS_LABELS: Record<RefundStatus, string> = {
+  requested: "Refund requested",
+  pending: "Refund pending",
+  succeeded: "Refund completed",
+  failed: "Refund failed",
+  ambiguous: "Refund status unknown",
+};
+
 export type Order = OrderReviewData & {
   id: string;
   status: OrderStatus;
@@ -58,6 +101,24 @@ export type Order = OrderReviewData & {
   // Added for duplicate-order protection. Optional: orders created before
   // this existed simply don't have them.
   idempotencyFingerprint?: string;
+  // Added for automatic Stripe refunds on admin cancellation. All optional:
+  // absent entirely for any order that has never had a refund attempted.
+  refundStatus?: RefundStatus;
+  // The persisted identity of the CURRENT (most recent) refund attempt —
+  // set once when an attempt first claims "requested" and never changed
+  // again except by a deliberate new attempt starting from a confirmed
+  // "failed". Every retry of an "ambiguous" attempt reuses this value, and
+  // it's what the Stripe idempotency key and refund metadata are derived
+  // from (see refundService.ts) — this is the field that makes "retry the
+  // same attempt" vs "start a new attempt" a real, persisted distinction
+  // rather than something inferred at call time.
+  refundAttemptId?: string;
+  stripeRefundId?: string;
+  refundedAmount?: number;
+  refundedCurrency?: string;
+  refundFailureReason?: string;
+  refundRequestedAt?: string;
+  refundUpdatedAt?: string;
 };
 
 export function isOrderStatus(value: unknown): value is OrderStatus {

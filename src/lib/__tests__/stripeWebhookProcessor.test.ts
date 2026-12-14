@@ -4,9 +4,44 @@ import {
   processStripeEvent,
   LeaseLostError,
   SessionIdMismatchError,
+  RefundIdentityMismatchError,
   type ProcessorDeps,
 } from "@/lib/stripeWebhookProcessor";
 import type { Order } from "@/lib/orderFormat";
+
+const DEFAULT_ATTEMPT_ID = "attempt-1";
+
+function makeRefundEvent(
+  overrides: Partial<Stripe.Refund> = {},
+  eventId = "evt_refund_1",
+  eventType: "refund.updated" | "charge.refund.updated" = "charge.refund.updated"
+): Stripe.Event {
+  const refund: Partial<Stripe.Refund> = {
+    id: "re_1",
+    object: "refund",
+    status: "succeeded",
+    amount: 5000,
+    currency: "aed",
+    payment_intent: "pi_123",
+    // Include both orderId and attemptId in metadata by default —
+    // the processor now requires both for identity verification.
+    metadata: { orderId: "DDS-TEST01", attemptId: DEFAULT_ATTEMPT_ID },
+    ...overrides,
+  };
+  return {
+    id: eventId,
+    type: eventType,
+    data: { object: refund },
+  } as unknown as Stripe.Event;
+}
+
+// "refund.updated" is Stripe's documented event for status updates on
+// every refund, regardless of payment method — the primary event this
+// processor relies on. Tests below exercise it directly rather than
+// through the makeRefundEvent default, to make that primacy explicit.
+function makeRefundUpdatedEvent(overrides: Partial<Stripe.Refund> = {}, eventId = "evt_refund_1"): Stripe.Event {
+  return makeRefundEvent(overrides, eventId, "refund.updated");
+}
 
 function makeSessionEvent(overrides: Partial<Stripe.Checkout.Session> = {}, eventId = "evt_1"): Stripe.Event {
   const session: Partial<Stripe.Checkout.Session> = {
@@ -67,6 +102,7 @@ function makeDeps(overrides: Partial<ProcessorDeps> = {}): ProcessorDeps {
       .fn()
       .mockResolvedValue({ outcome: "updated", order: makeOrder({ paymentStatus: "expired" }) }),
     sendPaidConfirmation: vi.fn().mockResolvedValue(undefined),
+    applyRefundResult: vi.fn().mockResolvedValue(makeOrder({ refundStatus: "succeeded" })),
     // Production passes next/server's after() (fire-after-response, via
     // Vercel's waitUntil). Tests await the callback immediately instead,
     // so every assertion below stays synchronous and deterministic.
@@ -368,5 +404,258 @@ describe("processStripeEvent — paid-confirmation email", () => {
     expect(result).toEqual({ httpStatus: 200, body: { received: true } });
     expect(deps.scheduleAfterResponse).toHaveBeenCalledTimes(1);
     expect(deps.sendPaidConfirmation).toHaveBeenCalledWith(paidOrder);
+  });
+});
+
+describe("processStripeEvent — refund.updated / charge.refund.updated reconciliation (existing 4 Checkout events untouched)", () => {
+  it("reconciles a succeeded refund", async () => {
+    const order = makeOrder({ paymentStatus: "paid", refundStatus: "pending", stripeRefundId: "re_1", refundAttemptId: DEFAULT_ATTEMPT_ID });
+    const deps = makeDeps({ getOrder: vi.fn().mockResolvedValue(order) });
+
+    const result = await processStripeEvent(makeRefundEvent({ status: "succeeded" }), deps);
+
+    expect(result).toEqual({ httpStatus: 200, body: { received: true } });
+    expect(deps.applyRefundResult).toHaveBeenCalledWith("DDS-TEST01", {
+      status: "succeeded",
+      stripeRefundId: "re_1",
+      amount: 5000,
+      currency: "aed",
+    });
+  });
+
+  it("reconciles a pending refund settling as failed, never as succeeded", async () => {
+    const order = makeOrder({ paymentStatus: "paid", refundStatus: "pending", stripeRefundId: "re_1", refundAttemptId: DEFAULT_ATTEMPT_ID });
+    const deps = makeDeps({ getOrder: vi.fn().mockResolvedValue(order) });
+
+    await processStripeEvent(makeRefundEvent({ status: "failed", failure_reason: "insufficient_funds" }), deps);
+
+    expect(deps.applyRefundResult).toHaveBeenCalledWith("DDS-TEST01", {
+      status: "failed",
+      stripeRefundId: "re_1",
+      reason: "insufficient_funds",
+    });
+  });
+
+  it("treats requires_action as pending, never as succeeded", async () => {
+    const order = makeOrder({ paymentStatus: "paid", refundStatus: "pending", stripeRefundId: "re_1", refundAttemptId: DEFAULT_ATTEMPT_ID });
+    const deps = makeDeps({ getOrder: vi.fn().mockResolvedValue(order) });
+
+    await processStripeEvent(makeRefundEvent({ status: "requires_action" }), deps);
+
+    expect(deps.applyRefundResult).toHaveBeenCalledWith(
+      "DDS-TEST01",
+      expect.objectContaining({ status: "pending" })
+    );
+  });
+
+  it("reconciles a webhook arriving before the API response (order in 'requested' state, no stripeRefundId yet)", async () => {
+    // The refund Stripe API call may not have returned yet — the webhook can
+    // arrive while the order is still in "requested" and has no stripeRefundId.
+    // The attemptId match is enough to identify the right attempt safely.
+    const order = makeOrder({ paymentStatus: "paid", refundStatus: "requested", refundAttemptId: DEFAULT_ATTEMPT_ID });
+    const deps = makeDeps({ getOrder: vi.fn().mockResolvedValue(order) });
+
+    const result = await processStripeEvent(makeRefundEvent({ status: "succeeded" }), deps);
+
+    expect(result).toEqual({ httpStatus: 200, body: { received: true } });
+    expect(deps.applyRefundResult).toHaveBeenCalled();
+  });
+
+  it("rejects a refund event with a mismatched attemptId in metadata as a retryable failure (stripeRefundId inconsistency)", async () => {
+    // Event's attemptId matches the order's current attempt, but the
+    // order already has a different stripeRefundId recorded — genuine
+    // inconsistency, never a stale event.
+    const order = makeOrder({ paymentStatus: "paid", refundStatus: "pending", stripeRefundId: "re_different", refundAttemptId: DEFAULT_ATTEMPT_ID });
+    const deps = makeDeps({ getOrder: vi.fn().mockResolvedValue(order) });
+
+    const result = await processStripeEvent(makeRefundEvent({ status: "succeeded" }), deps);
+
+    expect(result).toEqual({ httpStatus: 500, body: { error: "Webhook handling error." } });
+    expect(deps.applyRefundResult).not.toHaveBeenCalled();
+    expect(deps.release).toHaveBeenCalledWith("evt_refund_1", "owner-token");
+  });
+
+  it("safely ignores (200 ack) a stale event whose attemptId doesn't match the order's current attempt", async () => {
+    // The order has since moved to a newer attempt — the stale event must
+    // never apply to it, and must NOT retry (200, not 500).
+    const order = makeOrder({ paymentStatus: "paid", refundStatus: "pending", stripeRefundId: "re_2", refundAttemptId: "attempt-newer" });
+    const deps = makeDeps({ getOrder: vi.fn().mockResolvedValue(order) });
+
+    const result = await processStripeEvent(makeRefundEvent({ id: "re_1" }), deps);
+
+    expect(result).toEqual({ httpStatus: 200, body: { received: true } });
+    expect(deps.applyRefundResult).not.toHaveBeenCalled();
+  });
+
+  it("rejects a refund event with no attemptId in metadata as a retryable failure", async () => {
+    const order = makeOrder({ paymentStatus: "paid", refundStatus: "pending", stripeRefundId: "re_1", refundAttemptId: DEFAULT_ATTEMPT_ID });
+    const deps = makeDeps({ getOrder: vi.fn().mockResolvedValue(order) });
+
+    const result = await processStripeEvent(
+      makeRefundEvent({ metadata: { orderId: "DDS-TEST01" } }),
+      deps
+    );
+
+    expect(result).toEqual({ httpStatus: 500, body: { error: "Webhook handling error." } });
+    expect(deps.applyRefundResult).not.toHaveBeenCalled();
+  });
+
+  it("rejects a refund event for an unknown order id as a retryable failure", async () => {
+    const deps = makeDeps({ getOrder: vi.fn().mockResolvedValue(undefined) });
+
+    const result = await processStripeEvent(makeRefundEvent(), deps);
+
+    expect(result).toEqual({ httpStatus: 500, body: { error: "Webhook handling error." } });
+    expect(deps.applyRefundResult).not.toHaveBeenCalled();
+  });
+
+  it("ignores a refund event with no orderId in metadata, without throwing", async () => {
+    const deps = makeDeps();
+
+    const result = await processStripeEvent(makeRefundEvent({ metadata: {} }), deps);
+
+    expect(result).toEqual({ httpStatus: 200, body: { received: true } });
+    expect(deps.getOrder).not.toHaveBeenCalled();
+    expect(deps.applyRefundResult).not.toHaveBeenCalled();
+  });
+
+  it("acks a duplicate delivery of the same refund event without reprocessing", async () => {
+    const deps = makeDeps({ claim: vi.fn().mockResolvedValue({ claimed: false, reason: "completed" }) });
+
+    const result = await processStripeEvent(makeRefundEvent(), deps);
+
+    expect(result).toEqual({ httpStatus: 200, body: { received: true, duplicate: true } });
+    expect(deps.getOrder).not.toHaveBeenCalled();
+  });
+
+  it("acks as duplicate (not a failure) when the lease is lost before the reconciling write", async () => {
+    const order = makeOrder({ paymentStatus: "paid", refundStatus: "pending", stripeRefundId: "re_1", refundAttemptId: DEFAULT_ATTEMPT_ID });
+    const deps = makeDeps({ getOrder: vi.fn().mockResolvedValue(order), renew: vi.fn().mockResolvedValue(false) });
+
+    const result = await processStripeEvent(makeRefundEvent(), deps);
+
+    expect(result).toEqual({ httpStatus: 200, body: { received: true, duplicate: true } });
+    expect(deps.applyRefundResult).not.toHaveBeenCalled();
+  });
+
+  it("a no-op reconciliation (already resolved by an earlier delivery) still completes the event successfully", async () => {
+    const order = makeOrder({ paymentStatus: "paid", refundStatus: "succeeded", stripeRefundId: "re_1", refundAttemptId: DEFAULT_ATTEMPT_ID });
+    const deps = makeDeps({
+      getOrder: vi.fn().mockResolvedValue(order),
+      applyRefundResult: vi.fn().mockResolvedValue(undefined),
+    });
+
+    const result = await processStripeEvent(makeRefundEvent(), deps);
+
+    expect(result).toEqual({ httpStatus: 200, body: { received: true } });
+    expect(deps.complete).toHaveBeenCalled();
+  });
+
+  it("the refund identity mismatch error is exported for callers that want to assert on it directly", () => {
+    expect(new RefundIdentityMismatchError("x").name).toBe("RefundIdentityMismatchError");
+  });
+
+  it("the 4 pre-existing Checkout Session event types are completely unaffected by the new refund case", async () => {
+    const paidOrder = makeOrder({ paymentStatus: "paid" });
+    const deps = makeDeps({ markPaid: vi.fn().mockResolvedValue({ outcome: "updated", order: paidOrder }) });
+
+    const result = await processStripeEvent(makeSessionEvent(), deps);
+
+    expect(result).toEqual({ httpStatus: 200, body: { received: true } });
+    expect(deps.applyRefundResult).not.toHaveBeenCalled();
+  });
+});
+
+describe("processStripeEvent — refund.updated (Stripe's documented event for all refund status updates)", () => {
+  it("reconciles a succeeded refund", async () => {
+    const order = makeOrder({ paymentStatus: "paid", refundStatus: "pending", stripeRefundId: "re_1", refundAttemptId: DEFAULT_ATTEMPT_ID });
+    const deps = makeDeps({ getOrder: vi.fn().mockResolvedValue(order) });
+
+    const result = await processStripeEvent(makeRefundUpdatedEvent({ status: "succeeded" }), deps);
+
+    expect(result).toEqual({ httpStatus: 200, body: { received: true } });
+    expect(deps.applyRefundResult).toHaveBeenCalledWith("DDS-TEST01", {
+      status: "succeeded",
+      stripeRefundId: "re_1",
+      amount: 5000,
+      currency: "aed",
+    });
+  });
+
+  it("reconciles a failed refund, never reporting it as succeeded", async () => {
+    const order = makeOrder({ paymentStatus: "paid", refundStatus: "pending", stripeRefundId: "re_1", refundAttemptId: DEFAULT_ATTEMPT_ID });
+    const deps = makeDeps({ getOrder: vi.fn().mockResolvedValue(order) });
+
+    const result = await processStripeEvent(
+      makeRefundUpdatedEvent({ status: "failed", failure_reason: "lost_or_stolen_card" }),
+      deps
+    );
+
+    expect(result).toEqual({ httpStatus: 200, body: { received: true } });
+    expect(deps.applyRefundResult).toHaveBeenCalledWith("DDS-TEST01", {
+      status: "failed",
+      stripeRefundId: "re_1",
+      reason: "lost_or_stolen_card",
+    });
+  });
+
+  it("reconciles a pending refund as pending, never as succeeded or failed", async () => {
+    const order = makeOrder({ paymentStatus: "paid", refundStatus: "requested", refundAttemptId: DEFAULT_ATTEMPT_ID });
+    const deps = makeDeps({ getOrder: vi.fn().mockResolvedValue(order) });
+
+    const result = await processStripeEvent(makeRefundUpdatedEvent({ status: "pending" }), deps);
+
+    expect(result).toEqual({ httpStatus: 200, body: { received: true } });
+    expect(deps.applyRefundResult).toHaveBeenCalledWith("DDS-TEST01", {
+      status: "pending",
+      stripeRefundId: "re_1",
+      amount: 5000,
+      currency: "aed",
+    });
+  });
+
+  it("safely ignores (200) a stale refund.updated with an old attemptId, never retrying it", async () => {
+    const order = makeOrder({ paymentStatus: "paid", refundStatus: "pending", stripeRefundId: "re_2", refundAttemptId: "attempt-newer" });
+    const deps = makeDeps({ getOrder: vi.fn().mockResolvedValue(order) });
+
+    const result = await processStripeEvent(makeRefundUpdatedEvent({ id: "re_1" }), deps);
+
+    expect(result).toEqual({ httpStatus: 200, body: { received: true } });
+    expect(deps.applyRefundResult).not.toHaveBeenCalled();
+  });
+
+  it("rejects a refund.updated event for an unknown order id as a retryable failure, never a silent success", async () => {
+    const deps = makeDeps({ getOrder: vi.fn().mockResolvedValue(undefined) });
+
+    const result = await processStripeEvent(makeRefundUpdatedEvent(), deps);
+
+    expect(result).toEqual({ httpStatus: 500, body: { error: "Webhook handling error." } });
+    expect(deps.applyRefundResult).not.toHaveBeenCalled();
+    expect(deps.release).toHaveBeenCalledWith("evt_refund_1", "owner-token");
+  });
+
+  it("acks a duplicate delivery of the same refund.updated event without reprocessing", async () => {
+    const deps = makeDeps({ claim: vi.fn().mockResolvedValue({ claimed: false, reason: "completed" }) });
+
+    const result = await processStripeEvent(makeRefundUpdatedEvent(), deps);
+
+    expect(result).toEqual({ httpStatus: 200, body: { received: true, duplicate: true } });
+    expect(deps.getOrder).not.toHaveBeenCalled();
+    expect(deps.applyRefundResult).not.toHaveBeenCalled();
+  });
+
+  it("treats refund.updated and charge.refund.updated as the same underlying reconciliation, each as its own event id", async () => {
+    const order = makeOrder({ paymentStatus: "paid", refundStatus: "pending", stripeRefundId: "re_1", refundAttemptId: DEFAULT_ATTEMPT_ID });
+    const deps = makeDeps({ getOrder: vi.fn().mockResolvedValue(order) });
+
+    const first = await processStripeEvent(makeRefundUpdatedEvent({ status: "succeeded" }, "evt_refund_a"), deps);
+    const second = await processStripeEvent(
+      makeRefundEvent({ status: "succeeded" }, "evt_refund_b", "charge.refund.updated"),
+      deps
+    );
+
+    expect(first).toEqual({ httpStatus: 200, body: { received: true } });
+    expect(second).toEqual({ httpStatus: 200, body: { received: true } });
+    expect(deps.applyRefundResult).toHaveBeenCalledTimes(2);
   });
 });

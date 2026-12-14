@@ -9,6 +9,13 @@ import {
   NOT_COMPLETED_ELIGIBLE_STATUSES,
   type PaymentTransitionOutcome,
 } from "@/lib/paymentTransitions";
+import {
+  claimRefundAttempt,
+  applyRefundResult,
+  markRefundAttemptAmbiguous,
+  type ClaimRefundOutcome,
+  type RefundResult,
+} from "@/lib/refundTransitions";
 
 const COLLECTION = "orders";
 
@@ -292,6 +299,35 @@ export type StatusUpdateOutcome =
   | { outcome: "updated"; order: Order; previousStatus: OrderStatus }
   | { outcome: "unchanged"; order: Order }
   | { outcome: "not_found" };
+
+// Thin production wrappers over the pure, injectable refund-transition
+// functions above — same convention as markOrderPaid/
+// markOrderPaymentNotCompleted. Used by src/lib/refundService.ts's
+// production wiring in the admin order-status route, and directly by
+// that route's/webhook's reconciliation logic.
+export async function claimOrderRefundAttempt(
+  id: string,
+  newAttemptId: string
+): Promise<ClaimRefundOutcome> {
+  const collection = await getCollection();
+  return claimRefundAttempt(collection, id, newAttemptId);
+}
+
+export async function applyOrderRefundResult(
+  id: string,
+  result: RefundResult
+): Promise<Order | undefined> {
+  const collection = await getCollection();
+  return applyRefundResult(collection, id, result);
+}
+
+export async function markOrderRefundAttemptAmbiguous(
+  id: string,
+  reason: string
+): Promise<Order | undefined> {
+  const collection = await getCollection();
+  return markRefundAttemptAmbiguous(collection, id, reason);
+}
 
 export async function updateOrderStatus(
   id: string,

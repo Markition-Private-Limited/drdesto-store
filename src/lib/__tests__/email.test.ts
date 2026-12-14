@@ -304,6 +304,59 @@ describe("buildStatusUpdateEmail — content", () => {
     expect(content.text.toLowerCase()).toContain("cancelled");
   });
 
+  it("a COD/bank/check cancellation (no refund field at all) says nothing about a refund", () => {
+    const content = buildStatusUpdateEmail(makeOrder({ paymentStatus: "cod" }), "cancelled");
+    expect(content.text.toLowerCase()).not.toContain("refund");
+  });
+
+  it("a succeeded refund is clearly stated as completed, with the refunded amount", () => {
+    const order = makeOrder({
+      paymentStatus: "paid",
+      paymentLabel: "Credit / Debit Cards",
+      refundStatus: "succeeded",
+      refundedAmount: 14000,
+      refundedCurrency: "aed",
+      total: 140,
+    });
+    const content = buildStatusUpdateEmail(order, "cancelled");
+    expect(content.text.toLowerCase()).toContain("refund");
+    expect(content.text).toContain("AED 140.00");
+    expect(content.text.toLowerCase()).not.toContain("requested");
+    expect(content.text.toLowerCase()).not.toContain("unable");
+  });
+
+  it("a pending refund never claims the money has already been returned", () => {
+    const order = makeOrder({ paymentStatus: "paid", refundStatus: "pending" });
+    const content = buildStatusUpdateEmail(order, "cancelled");
+    const text = content.text.toLowerCase();
+    expect(text).toContain("refund");
+    expect(text).toContain("not yet been completed");
+    expect(text).not.toContain("has been processed");
+  });
+
+  it("a requested (in-flight) refund is worded the same cautious way as pending", () => {
+    const order = makeOrder({ paymentStatus: "paid", refundStatus: "requested" });
+    const content = buildStatusUpdateEmail(order, "cancelled");
+    expect(content.text.toLowerCase()).toContain("has not yet been completed");
+  });
+
+  it("a failed refund clearly says it did not succeed, never claiming success", () => {
+    const order = makeOrder({ paymentStatus: "paid", refundStatus: "failed", refundFailureReason: "card declined" });
+    const content = buildStatusUpdateEmail(order, "cancelled");
+    const text = content.text.toLowerCase();
+    expect(text).toContain("unable to process");
+    expect(text).not.toContain("has been processed to your original payment method");
+  });
+
+  it("an ambiguous refund never claims success or definite failure, says we're confirming with the payment provider", () => {
+    const order = makeOrder({ paymentStatus: "paid", refundStatus: "ambiguous" });
+    const content = buildStatusUpdateEmail(order, "cancelled");
+    const text = content.text.toLowerCase();
+    expect(text).toContain("confirming");
+    expect(text).not.toContain("has been processed to your original payment method");
+    expect(text).not.toContain("unable to process");
+  });
+
   it("never invents a delivery date, tracking number, shipping carrier, or payment detail", () => {
     for (const status of ORDER_STATUSES) {
       const content = buildStatusUpdateEmail(makeOrder(), status);

@@ -8,9 +8,11 @@ import {
   ORDER_STATUSES,
   ORDER_STATUS_LABELS,
   PAYMENT_STATUS_LABELS,
+  REFUND_STATUS_LABELS,
   type Order,
   type OrderStatus,
   type PaymentStatus,
+  type RefundStatus,
 } from "@/lib/orderFormat";
 import { BTN_PRIMARY, CARD, INPUT, TABLE_HEAD, TABLE_CELL } from "../../adminUi";
 
@@ -20,6 +22,14 @@ const TAG_STYLES: Record<OrderStatus, string> = {
   shipped: "bg-[#f1ecfa] text-[#6b50a0]",
   delivered: "bg-[#eef4ec] text-[#5c7653]",
   cancelled: "bg-[#faeded] text-[#a34b4b]",
+};
+
+const REFUND_TAG_STYLES: Record<RefundStatus, string> = {
+  requested: "bg-[#eaf1fb] text-[#3b6aa0]",
+  pending: "bg-[#eaf1fb] text-[#3b6aa0]",
+  succeeded: "bg-[#eef4ec] text-[#5c7653]",
+  failed: "bg-[#faeded] text-[#a34b4b]",
+  ambiguous: "bg-[#fff4e5] text-[#9b6b2d]",
 };
 
 const PAYMENT_TAG_STYLES: Record<PaymentStatus, string> = {
@@ -53,12 +63,15 @@ function SidePanel({ title, icon: Icon, children }: { title: string; icon: Lucid
   );
 }
 
-export default function OrderDetailClient({ order }: { order: Order }) {
+export default function OrderDetailClient({ order: initialOrder }: { order: Order }) {
   const router = useRouter();
-  const [status, setStatus] = useState<OrderStatus>(order.status);
+  const [order, setOrder] = useState<Order>(initialOrder);
+  const [status, setStatus] = useState<OrderStatus>(initialOrder.status);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState("");
-  const [savedStatus, setSavedStatus] = useState<OrderStatus>(order.status);
+  const [savedStatus, setSavedStatus] = useState<OrderStatus>(initialOrder.status);
+  const [retrying, setRetrying] = useState(false);
+  const [refundMessage, setRefundMessage] = useState<{ ok: boolean; text: string } | null>(null);
 
   const addressLines = [
     [order.street, order.apartment].filter(Boolean).join(", "),
@@ -76,7 +89,17 @@ export default function OrderDetailClient({ order }: { order: Order }) {
         body: JSON.stringify({ status }),
       });
       if (!res.ok) throw new Error("Failed to update status.");
-      setSavedStatus(status);
+      const json = await res.json();
+      setOrder(json.order);
+      setSavedStatus(json.order.status);
+      // The status itself was saved successfully even when a refund
+      // attempt (triggered only by a transition into "cancelled") fails —
+      // these are reported separately so a refund problem is never
+      // confused with, or hidden behind, a generic "status update failed"
+      // message, and never silently swallowed either.
+      if (json.refund?.attempted && (json.refund.status === "failed" || json.refund.status === "ambiguous")) {
+        setError(`Order cancelled, but the automatic refund ${json.refund.status === "ambiguous" ? "has an unknown outcome" : "failed"}: ${json.refund.error}`);
+      }
       router.refresh();
     } catch {
       setError("Couldn't update the order status. Please try again.");
@@ -86,6 +109,40 @@ export default function OrderDetailClient({ order }: { order: Order }) {
   }
 
   const dirty = status !== savedStatus;
+
+  const canRetryRefund =
+    order.status === "cancelled" &&
+    (order.refundStatus === "failed" || order.refundStatus === "ambiguous");
+
+  async function handleRetryRefund() {
+    setRetrying(true);
+    setRefundMessage(null);
+    setError("");
+    try {
+      const res = await fetch(`/api/admin/orders/${order.id}/refund`, { method: "POST" });
+      const json = await res.json();
+      if (!res.ok) {
+        setRefundMessage({ ok: false, text: json.error ?? "Refund retry failed." });
+        return;
+      }
+      setOrder(json.order);
+      const s = json.refund?.status;
+      if (s === "succeeded") {
+        setRefundMessage({ ok: true, text: "Refund succeeded." });
+      } else if (s === "pending") {
+        setRefundMessage({ ok: true, text: "Refund is pending — Stripe will confirm shortly." });
+      } else if (s === "ambiguous") {
+        setRefundMessage({ ok: false, text: `Refund outcome unknown: ${json.refund.error}` });
+      } else {
+        setRefundMessage({ ok: false, text: `Refund failed: ${json.refund?.error ?? "Unknown error."}` });
+      }
+      router.refresh();
+    } catch {
+      setRefundMessage({ ok: false, text: "Couldn't reach the server. Please try again." });
+    } finally {
+      setRetrying(false);
+    }
+  }
 
   return (
     <div>
@@ -245,6 +302,36 @@ export default function OrderDetailClient({ order }: { order: Order }) {
                 <span className="inline-block whitespace-nowrap rounded-md bg-ink/5 px-2.5 py-1 text-[11px] font-medium text-ink/40">
                   Legacy / Not recorded
                 </span>
+              )}
+              {order.refundStatus && (
+                <div>
+                  <span
+                    className={`inline-block whitespace-nowrap rounded-md px-2.5 py-1 text-[11px] font-medium ${REFUND_TAG_STYLES[order.refundStatus]}`}
+                  >
+                    {REFUND_STATUS_LABELS[order.refundStatus]}
+                  </span>
+                  {(order.refundStatus === "failed" || order.refundStatus === "ambiguous") &&
+                    order.refundFailureReason && (
+                      <p className="mt-1.5 text-[12px] text-red-600">{order.refundFailureReason}</p>
+                    )}
+                </div>
+              )}
+              {canRetryRefund && (
+                <div className="pt-1">
+                  <button
+                    type="button"
+                    onClick={handleRetryRefund}
+                    disabled={retrying}
+                    className="rounded-md bg-gold px-3 py-1.5 text-[11px] font-semibold text-white transition-opacity hover:opacity-90 disabled:opacity-60"
+                  >
+                    {retrying ? "Retrying…" : "Retry refund"}
+                  </button>
+                  {refundMessage && (
+                    <p className={`mt-1.5 text-[12px] ${refundMessage.ok ? "text-green-700" : "text-red-600"}`}>
+                      {refundMessage.text}
+                    </p>
+                  )}
+                </div>
               )}
             </div>
           </SidePanel>

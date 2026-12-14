@@ -1,7 +1,12 @@
 import { NextResponse, after } from "next/server";
 import type Stripe from "stripe";
 import { getStripe } from "@/lib/stripe";
-import { getOrderById, markOrderPaid, markOrderPaymentNotCompleted } from "@/lib/ordersStore";
+import {
+  getOrderById,
+  markOrderPaid,
+  markOrderPaymentNotCompleted,
+  applyOrderRefundResult,
+} from "@/lib/ordersStore";
 import {
   claimStripeEvent,
   renewStripeEventLease,
@@ -21,6 +26,7 @@ const deps: ProcessorDeps = {
   markPaid: markOrderPaid,
   markNotCompleted: markOrderPaymentNotCompleted,
   sendPaidConfirmation: attemptPaidConfirmationEmail,
+  applyRefundResult: applyOrderRefundResult,
   // Lets the paid-confirmation email run after this response is sent
   // (via Vercel's waitUntil, under next/server's after()) instead of
   // inside the request's own response time — see the comment in

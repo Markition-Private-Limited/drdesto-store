@@ -1,6 +1,6 @@
 import crypto from "crypto";
 import { Resend } from "resend";
-import { ORDER_STATUS_LABELS, type Order, type OrderStatus } from "@/lib/orderFormat";
+import { ORDER_STATUS_LABELS, type Order, type OrderStatus, type RefundStatus } from "@/lib/orderFormat";
 import { formatPrice } from "@/lib/productFormat";
 import {
   DELIVERIES_COLLECTION,
@@ -223,13 +223,42 @@ export function buildPaidConfirmationEmail(order: Order): EmailContent {
   return { subject: `Order ${order.id} payment confirmed — Dr Desto Store`, html, text };
 }
 
+// Cancellation-specific wording for a card order that had (or was just
+// attempted to have) a Stripe refund. Deliberately never claims money has
+// already landed back with the customer unless Stripe has actually
+// confirmed the refund "succeeded" — "pending"/"requested" (the refund is
+// in flight, not yet confirmed) and "failed" (it didn't go through) must
+// say so plainly, never optimistically. `undefined` (no refund field at
+// all — a COD/bank/check order, or an unpaid card order) falls through to
+// the generic cancellation copy below, which says nothing about refunds
+// at all, since there is nothing to refund.
+function refundLineForCancellation(order: Order): string | null {
+  const refundStatus: RefundStatus | undefined = order.refundStatus;
+  switch (refundStatus) {
+    case "succeeded": {
+      const amount =
+        order.refundedAmount != null ? formatPrice(order.refundedAmount / 100) : formatPrice(order.total);
+      return `A full refund of ${amount} has been processed to your original payment method. Depending on your bank, it may take 5–10 business days to appear.`;
+    }
+    case "requested":
+    case "pending":
+      return "A refund has been requested and is being processed by our payment provider. We'll confirm once it's complete — this has not yet been completed.";
+    case "failed":
+      return "We were unable to process your refund automatically. Our team has been notified and will contact you to resolve this.";
+    case "ambiguous":
+      return "We're confirming your refund's status with our payment provider and will follow up once this is resolved.";
+    case undefined:
+      return null;
+  }
+}
+
 // Separate, appropriate wording per fulfillment status — never a delivery
 // date, tracking number, shipping carrier, or payment detail, none of
 // which this store's admin UI actually captures. "pending" and
 // "processing" intentionally do not claim anything has shipped; only
 // "shipped"/"delivered" describe movement, and only in terms the order
 // itself already confirms (nothing invented).
-function statusUpdateCopy(status: OrderStatus): { heading: string; body: string } {
+function statusUpdateCopy(status: OrderStatus, order: Order): { heading: string; body: string } {
   switch (status) {
     case "pending":
       return {
@@ -251,18 +280,20 @@ function statusUpdateCopy(status: OrderStatus): { heading: string; body: string 
         heading: "Your order has been delivered",
         body: "Your order has been marked as delivered. We hope you enjoy it!",
       };
-    case "cancelled":
-      return {
-        heading: "Your order has been cancelled",
-        body: "Your order has been cancelled. If you weren't expecting this, please contact us.",
-      };
+    case "cancelled": {
+      const refundLine = refundLineForCancellation(order);
+      const body = refundLine
+        ? `Your order has been cancelled. ${refundLine}`
+        : "Your order has been cancelled. If you weren't expecting this, please contact us.";
+      return { heading: "Your order has been cancelled", body };
+    }
   }
 }
 
 export function buildStatusUpdateEmail(order: Order, newStatus: OrderStatus): EmailContent {
   const name = escapeHtml(order.customerName);
   const orderId = escapeHtml(order.id);
-  const { heading, body } = statusUpdateCopy(newStatus);
+  const { heading, body } = statusUpdateCopy(newStatus, order);
   const headingEsc = escapeHtml(heading);
   const bodyEsc = escapeHtml(body);
   const statusLabel = escapeHtml(ORDER_STATUS_LABELS[newStatus]);
