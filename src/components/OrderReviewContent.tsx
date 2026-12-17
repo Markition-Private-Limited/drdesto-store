@@ -9,7 +9,7 @@ import {
   ORDER_CONFIRMATION_STORAGE_KEY,
   ORDER_REVIEW_STORAGE_KEY,
   CHECKOUT_ATTEMPT_STORAGE_KEY,
-  generateOrderNumber,
+  resolveOrderPlacementResponse,
   type OrderReviewData,
 } from "@/lib/orderReview";
 
@@ -94,59 +94,73 @@ export default function OrderReviewContent() {
     setSubmitting(true);
     setError("");
 
-    let orderNumber = generateOrderNumber();
+    let res: Response;
+    let json: { error?: string; checkoutUrl?: string; order?: { id: string } } | null;
     try {
-      const res = await fetch("/api/orders", {
+      res = await fetch("/api/orders", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify(data),
       });
-      const json = await res.json().catch(() => null);
-      if (!res.ok || !json) {
-        throw new Error(json?.error || "Order could not be placed.");
-      }
-
-      if (json.checkoutUrl) {
-        // Card payment: hand off to Stripe's hosted checkout page. Save the
-        // real order's confirmation data now, keyed by its actual id — the
-        // same sessionStorage write the COD branch below does — so that
-        // when Stripe's success_url brings the browser back to
-        // /checkout/confirmation, that page finds the real order instead of
-        // falling back to its hardcoded placeholder. This is a same-tab
-        // round trip, so sessionStorage (scoped to the tab, not the origin)
-        // survives the navigation to Stripe and back.
-        try {
-          sessionStorage.setItem(
-            ORDER_CONFIRMATION_STORAGE_KEY,
-            JSON.stringify({ ...data, orderNumber: json.order.id })
-          );
-        } catch {
-          // ignore storage errors
-        }
-        // Leave `submitting` true — the browser is navigating away. Do NOT
-        // clear the companion fingerprint record here — a checkout URL only
-        // means a Stripe session was created, not that payment succeeded.
-        // If the customer cancels or the payment fails, Stripe returns
-        // them to /checkout/review (cancel_url) with this order still
-        // "awaiting_payment"; they must be able to retry it with the same
-        // idempotency key. It's cleared only once payment is actually
-        // confirmed, in OrderConfirmationContent.tsx (reached via Stripe's
-        // success_url only after a completed payment).
-        window.location.href = json.checkoutUrl;
-        return;
-      }
-
-      orderNumber = json.order.id;
+      json = await res.json().catch(() => null);
     } catch {
-      setError("We couldn't place your order. Please try again.");
+      // Network-level failure — never reached the server at all. Stay on
+      // this page; never a success/confirmation state for a request that
+      // never got a response.
+      setError("We couldn't place your order. Please check your connection and try again.");
       setSubmitting(false);
       return;
     }
 
+    const outcome = resolveOrderPlacementResponse(res, json);
+
+    if (outcome.kind === "error") {
+      // Covers every failure case, including a card order whose Stripe
+      // Checkout Session could not be created: stay on this page, show the
+      // server's own message (verbatim — e.g. the card-specific
+      // "temporarily unavailable" text from src/app/api/orders/route.ts),
+      // and never redirect anywhere, confirmation page included.
+      setError(outcome.message);
+      setSubmitting(false);
+      return;
+    }
+
+    if (outcome.kind === "redirect") {
+      // Card payment: hand off to Stripe's hosted checkout page. Save the
+      // real order's confirmation data now, keyed by its actual id — the
+      // same sessionStorage write the "placed" branch below does — so that
+      // when Stripe's success_url brings the browser back to
+      // /checkout/confirmation, that page finds the real order instead of
+      // falling back to its hardcoded placeholder. This is a same-tab
+      // round trip, so sessionStorage (scoped to the tab, not the origin)
+      // survives the navigation to Stripe and back.
+      try {
+        sessionStorage.setItem(
+          ORDER_CONFIRMATION_STORAGE_KEY,
+          JSON.stringify({ ...data, orderNumber: outcome.orderId })
+        );
+      } catch {
+        // ignore storage errors
+      }
+      // Leave `submitting` true — the browser is navigating away. Do NOT
+      // clear the companion fingerprint record here — a checkout URL only
+      // means a Stripe session was created, not that payment succeeded.
+      // If the customer cancels or the payment fails, Stripe returns
+      // them to /checkout/review (cancel_url) with this order still
+      // "awaiting_payment"; they must be able to retry it with the same
+      // idempotency key. It's cleared only once payment is actually
+      // confirmed, in OrderConfirmationContent.tsx (reached via Stripe's
+      // success_url only after a completed payment).
+      window.location.href = outcome.checkoutUrl;
+      return;
+    }
+
+    // outcome.kind === "placed": COD / bank transfer / check, or a
+    // resolved retry of an already-placed order.
     try {
       sessionStorage.setItem(
         ORDER_CONFIRMATION_STORAGE_KEY,
-        JSON.stringify({ ...data, orderNumber })
+        JSON.stringify({ ...data, orderNumber: outcome.orderNumber })
       );
       sessionStorage.removeItem(CHECKOUT_ATTEMPT_STORAGE_KEY);
     } catch {
