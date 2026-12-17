@@ -3,6 +3,7 @@ import {
   createOrder,
   attachStripeSession,
   markOrderPaymentNotCompleted,
+  deleteUnattachedOrder,
   getOrderByIdempotencyKey,
   computeIdempotencyFingerprint,
 } from "@/lib/ordersStore";
@@ -101,12 +102,59 @@ async function createStripeSessionForOrder(order: Order, origin: string) {
     { idempotencyKey: `checkout-session-${order.id}` }
   );
 
+  // Stripe did create a session object but gave us nothing to redirect the
+  // customer to — the customer can never reach it, so it's exactly as
+  // unusable as one that was never recorded. Expire it (best-effort) before
+  // treating this as a failure.
   if (!session.url) {
+    await safeExpireStripeSession(session.id);
     throw new Error("Stripe session has no redirect URL.");
   }
 
-  await attachStripeSession(order.id, session.id);
+  // A real, usable Stripe Checkout Session now exists. If recording its id
+  // on the order fails, nothing in our database will ever reference it —
+  // expire it (best-effort) so it can never be completed, then rethrow so
+  // the caller never returns this checkoutUrl or treats the order as
+  // placed.
+  try {
+    await attachStripeSession(order.id, session.id);
+  } catch (err) {
+    await safeExpireStripeSession(session.id);
+    throw err;
+  }
+
   return session;
+}
+
+// Best-effort only: never lets a failure to expire mask or replace the
+// original error that triggered this cleanup attempt. Logs only the
+// Stripe session id (not sensitive) and the error's own message/name —
+// never request/response bodies, which could contain customer details.
+async function safeExpireStripeSession(sessionId: string): Promise<void> {
+  try {
+    await getStripe().checkout.sessions.expire(sessionId);
+  } catch (err) {
+    console.error(
+      `Failed to expire orphaned Stripe Checkout Session ${sessionId}:`,
+      err instanceof Error ? err.message : "unknown error"
+    );
+  }
+}
+
+// Shared cleanup for a card order whose Stripe Checkout Session could not
+// be created or recorded: removes the order so no "placed" order is left
+// behind in MongoDB or the admin dashboard. Falls back to the old, visible
+// "payment could not be started" marking only if the delete didn't match
+// anything — i.e. the order was no longer in the pristine state this
+// cleanup expects, which should never happen in practice (nothing else
+// touches a fresh "awaiting_payment" order with no stripeSessionId in the
+// brief window between createOrder and this call) but is handled rather
+// than silently ignored if it ever does.
+async function cleanupFailedCardOrder(id: string): Promise<void> {
+  const deleted = await deleteUnattachedOrder(id);
+  if (!deleted) {
+    await markOrderPaymentNotCompleted(id, "session_creation_failed");
+  }
 }
 
 // Shared by both ways an "existing order" can surface: a direct lookup by
@@ -150,9 +198,12 @@ async function handleExistingOrderRetry(
     );
   } catch (err) {
     console.error("Stripe checkout session creation failed:", err);
-    await markOrderPaymentNotCompleted(existing.id, "session_creation_failed");
+    await cleanupFailedCardOrder(existing.id);
     return NextResponse.json(
-      { error: "We couldn't start the payment process. Please try again." },
+      {
+        error:
+          "Card payments are temporarily unavailable. Your order has not been placed. Please try again later or choose another payment method.",
+      },
       { status: 502 }
     );
   }
@@ -247,9 +298,12 @@ export async function POST(request: Request) {
     );
   } catch (err) {
     console.error("Stripe checkout session creation failed:", err);
-    await markOrderPaymentNotCompleted(order.id, "session_creation_failed");
+    await cleanupFailedCardOrder(order.id);
     return NextResponse.json(
-      { error: "We couldn't start the payment process. Please try again." },
+      {
+        error:
+          "Card payments are temporarily unavailable. Your order has not been placed. Please try again later or choose another payment method.",
+      },
       { status: 502 }
     );
   }

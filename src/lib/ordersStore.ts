@@ -264,10 +264,35 @@ export async function createOrder(
 // touch paymentStatus — the webhook is the only place that changes it.
 export async function attachStripeSession(id: string, stripeSessionId: string): Promise<void> {
   const collection = await getCollection();
-  await collection.updateOne(
+  const result = await collection.updateOne(
     { id },
     { $set: { stripeSessionId, updatedAt: new Date().toISOString() } }
   );
+  if (result.matchedCount === 0) {
+    throw new Error(`attachStripeSession: no order found with id ${id}.`);
+  }
+}
+
+// Removes a card order that never made it past Stripe Checkout Session
+// creation — used only when the session couldn't be created at all, or
+// when it was created but recording its id on the order then failed. The
+// filter only ever matches an order still in the exact pristine state
+// createOrder() leaves it in (fulfillment status "pending", payment status
+// "awaiting_payment", no stripeSessionId yet): this can never remove an
+// order the webhook, an admin, or any other process has already touched,
+// so it is safe to call even if the caller's premise turns out to be
+// stale. Returns false (rather than throwing) when nothing matched, so
+// the caller can fall back to a visible, flagged state instead of
+// silently doing nothing.
+export async function deleteUnattachedOrder(id: string): Promise<boolean> {
+  const collection = await getCollection();
+  const result = await collection.deleteOne({
+    id,
+    status: "pending",
+    paymentStatus: "awaiting_payment",
+    stripeSessionId: { $exists: false },
+  });
+  return result.deletedCount === 1;
 }
 
 // Thin production wrappers over the pure, injectable functions above.
