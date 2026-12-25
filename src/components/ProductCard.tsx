@@ -12,6 +12,9 @@ export type Product = {
   price: string;
   oldPrice: string;
   image: string;
+  // Larger/zoomed photo shown on the product detail page. Optional: when
+  // absent, the detail page falls back to `image`.
+  detailImage?: string;
   href: string;
   available?: boolean;
   stock?: number;
