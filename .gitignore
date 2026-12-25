@@ -40,6 +40,10 @@ yarn-error.log*
 # admin product store (file-backed placeholder until MongoDB is connected)
 /data/
 
+# product images now live in MongoDB (GridFS, see scripts/migrateProductImagesToDb.ts);
+# kept on disk locally only, not tracked or deployed
+/public/products/
+
 # typescript
 *.tsbuildinfo
 next-env.d.ts
