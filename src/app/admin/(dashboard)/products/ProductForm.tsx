@@ -1,6 +1,6 @@
 "use client";
 
-import { useState, type FormEvent, type ReactNode } from "react";
+import { useState, type ChangeEvent, type FormEvent, type ReactNode } from "react";
 import { useRouter } from "next/navigation";
 import { Plus } from "lucide-react";
 import { CATEGORY_OPTIONS, slugify, parsePrice, type AdminProduct } from "@/lib/productFormat";
@@ -55,6 +55,8 @@ export default function ProductForm({ mode, initial, categoryOptions }: Props) {
   const [brand, setBrand] = useState(initial?.brand ?? "");
   const [description, setDescription] = useState(initial?.description ?? "");
   const [image, setImage] = useState(initial?.image ?? "");
+  const [uploadingImage, setUploadingImage] = useState(false);
+  const [imageError, setImageError] = useState("");
   const [regularPrice, setRegularPrice] = useState(
     initial ? String(parsePrice(initial.oldPrice) || "") : ""
   );
@@ -75,6 +77,30 @@ export default function ProductForm({ mode, initial, categoryOptions }: Props) {
   const [newCategory, setNewCategory] = useState("");
   const [addingCategory, setAddingCategory] = useState(false);
   const [categoryError, setCategoryError] = useState("");
+
+  async function handleImageSelect(e: ChangeEvent<HTMLInputElement>) {
+    const file = e.target.files?.[0];
+    e.target.value = "";
+    if (!file) return;
+
+    setImageError("");
+    setUploadingImage(true);
+    try {
+      const formData = new FormData();
+      formData.append("file", file);
+      const res = await fetch("/api/admin/images", { method: "POST", body: formData });
+      const data = await res.json().catch(() => null);
+      if (!res.ok) {
+        setImageError(data?.error ?? "Failed to upload image.");
+        return;
+      }
+      setImage(data.url as string);
+    } catch {
+      setImageError("Something went wrong uploading the image.");
+    } finally {
+      setUploadingImage(false);
+    }
+  }
 
   function toggleCategory(cat: string) {
     setCategories((prev) =>
@@ -244,13 +270,32 @@ export default function ProductForm({ mode, initial, categoryOptions }: Props) {
         </FormSection>
 
         <FormSection title="Media & description" description="Image and copy shown on the product page.">
-          <Field label="Product image URL" wide>
-            <input
-              value={image}
-              onChange={(e) => setImage(e.target.value)}
-              placeholder="/products/example.png"
-              className={INPUT_FULL}
-            />
+          <Field label="Product image" wide>
+            <div className="flex items-center gap-4">
+              {image && (
+                // eslint-disable-next-line @next/next/no-img-element
+                <img
+                  src={image}
+                  alt="Product preview"
+                  className="h-16 w-16 rounded-lg border border-ink/15 object-cover"
+                />
+              )}
+              <div className="flex-1">
+                <input
+                  type="file"
+                  accept="image/png,image/jpeg,image/webp,image/gif,image/avif"
+                  onChange={handleImageSelect}
+                  disabled={uploadingImage}
+                  className={INPUT_FULL}
+                />
+                <p className="mt-1 text-xs text-ink/45">
+                  {uploadingImage
+                    ? "Uploading..."
+                    : "PNG, JPEG, WebP, GIF or AVIF, up to 8MB. Stored in the database."}
+                </p>
+                {imageError && <p className="mt-1 text-xs text-red-600">{imageError}</p>}
+              </div>
+            </div>
           </Field>
 
           <Field label="Description" wide>
@@ -313,7 +358,7 @@ export default function ProductForm({ mode, initial, categoryOptions }: Props) {
           <button type="button" onClick={() => router.push("/admin/products")} className={BTN_SECONDARY}>
             Cancel
           </button>
-          <button type="submit" disabled={saving} className={BTN_PRIMARY}>
+          <button type="submit" disabled={saving || uploadingImage} className={BTN_PRIMARY}>
             {saving ? "Saving..." : "Save product"}
           </button>
         </div>
