@@ -75,6 +75,7 @@ export default function CartContent() {
                         fill
                         sizes="250px"
                         className="object-contain"
+                        unoptimized={item.image.startsWith("/api/images/")}
                       />
                     </Link>
 

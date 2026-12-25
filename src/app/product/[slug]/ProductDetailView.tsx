@@ -131,6 +131,10 @@ export default function ProductDetailView({
                 className="object-contain"
                 priority
                 onError={() => setDetailImage(product.image)}
+                // See ProductCard.tsx: database-backed images skip Vercel's
+                // Image Optimization pipeline (already reasonably sized,
+                // long-cached by /api/images/[id] itself).
+                unoptimized={detailImage.startsWith("/api/images/")}
               />
             </div>
           </div>

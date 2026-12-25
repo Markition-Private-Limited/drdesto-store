@@ -46,6 +46,12 @@ export default function ProductCard({ product, delay = 0 }: ProductCardProps) {
             fill
             sizes="(min-width: 1024px) 25vw, 50vw"
             className="object-contain p-4 transition-transform duration-300 group-hover:scale-105"
+            // Database-backed images (served from /api/images/<id>) are
+            // already a reasonable size and long-cached by that route —
+            // skip Vercel's Image Optimization pipeline so hundreds of
+            // product photos don't burn through its (paid) transformation
+            // quota the way they did at launch.
+            unoptimized={product.image.startsWith("/api/images/")}
           />
         </div>
       </Link>

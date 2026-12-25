@@ -143,6 +143,7 @@ export default function SearchOverlay({
                       fill
                       sizes="56px"
                       className="object-contain"
+                      unoptimized={product.image.startsWith("/api/images/")}
                     />
                   </div>
                   <div className="min-w-0">

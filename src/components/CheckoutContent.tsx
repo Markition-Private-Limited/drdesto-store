@@ -509,6 +509,7 @@ export default function CheckoutContent() {
                         fill
                         sizes="56px"
                         className="object-contain"
+                        unoptimized={cartItem.image.startsWith("/api/images/")}
                       />
                       <span className="absolute -right-1.5 -top-1.5 flex h-5 w-5 items-center justify-center rounded-full bg-gold text-[11px] font-semibold text-cream">
                         {cartItem.qty}

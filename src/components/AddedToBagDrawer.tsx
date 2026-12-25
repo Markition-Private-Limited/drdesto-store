@@ -90,6 +90,7 @@ export default function AddedToBagDrawer({
               fill
               sizes="140px"
               className="object-contain"
+              unoptimized={product.image.startsWith("/api/images/")}
             />
           </div>
 
