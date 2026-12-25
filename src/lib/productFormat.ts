@@ -10,6 +10,7 @@ export type ProductInput = {
   brand: string;
   description: string;
   image: string;
+  detailImage?: string;
   regularPrice: number;
   salePrice: number | null;
   stock: number;

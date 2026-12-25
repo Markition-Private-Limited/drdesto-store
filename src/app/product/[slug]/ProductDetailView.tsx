@@ -95,7 +95,9 @@ export default function ProductDetailView({
   const { addItem } = useCart();
   const [cartMessage, setCartMessage] = useState<string | null>(null);
   const detailItems = getDetailItems(product);
-  const [detailImage, setDetailImage] = useState(() => getDetailImage(product.image));
+  const [detailImage, setDetailImage] = useState(
+    () => product.detailImage || getDetailImage(product.image)
+  );
 
   return (
     <>
